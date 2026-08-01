@@ -1,6 +1,34 @@
 # Orcak插件配置文件
 # 配置选项将在未来版本中添加
 
+# 违禁物品设置
+banned-items:
+  # 是否启用违禁物品检测
+  enabled: true
+  # 是否通知玩家物品被移除
+  notify-player: true
+  # 通知消息
+  notify-message: "&c你的物品 %item% 已被移除（违禁物品）"
+  # 是否记录日志
+  log-removal: true
+
+# 物品数量限制设置
+item-limits:
+  # 是否启用物品数量限制
+  enabled: true
+  # 是否通知玩家物品被移除
+  notify-player: true
+  # 通知消息（%item% 物品名称，%limit% 限制数量）
+  notify-message: "&c物品 %item% 数量超过限制（最大 %limit% 个），已移除超出部分"
+  # 是否记录日志
+  log-removal: true
+  # 物品数量限制列表（格式：物品名:最大数量）
+  # 示例: DIAMOND:64 表示钻石最多64个
+  items:
+    - "DIAMOND:64"
+    - "EMERALD:32"
+    - "NETHERITE_INGOT:16"
+    -
 # 药水效果限制设置
 potion-limit:
   # 是否启用药水效果限制功能
@@ -51,6 +79,8 @@ custom-help:
 
 # 聊天颜色设置
 chat-colors:
+  # 是否启用聊天颜色功能
+  enabled: true
   # 默认玩家名字颜色 (使用 Minecraft 颜色代码: &0-&9, &a-&f)
   default-name-color: "&f"
   # 默认聊天消息颜色

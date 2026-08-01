@@ -21,6 +21,13 @@ public class ChatColorListener implements Listener {
     
     @EventHandler
     public void onPlayerChat(AsyncPlayerChatEvent event) {
+        // 检查聊天颜色功能是否启用
+        boolean enabled = plugin.getConfigManager().getConfig()
+            .getBoolean("chat-colors.enabled", true);
+        if (!enabled) {
+            return;
+        }
+        
         Player player = event.getPlayer();
         PlayerStats stats = databaseManager.getPlayerStats(player.getUniqueId());
         

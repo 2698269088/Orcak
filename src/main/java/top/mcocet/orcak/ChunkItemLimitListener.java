@@ -106,8 +106,13 @@ public class ChunkItemLimitListener implements Listener {
     public void onWorldLoad(WorldLoadEvent event) {
         // 只在第一个世界加载时启动任务，避免重复启动
         if (taskStarted.compareAndSet(false, true)) {
-            // 延迟10tick启动，确保世界完全加载
-            org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, this::startCheckTask, 10L);
+            if (plugin.isFolia()) {
+                // Folia 环境：使用全局区域调度器延迟10tick
+                org.bukkit.Bukkit.getGlobalRegionScheduler().runDelayed(plugin, scheduledTask -> startCheckTask(), 10L);
+            } else {
+                // 延迟10tick启动，确保世界完全加载
+                org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, this::startCheckTask, 10L);
+            }
         }
     }
     
@@ -118,7 +123,28 @@ public class ChunkItemLimitListener implements Listener {
         int checkInterval = getCheckInterval();
         
         if (plugin.isFolia()) {
-            // Folia 环境：必须在主线程执行，因为需要访问区块数据
+            // Folia 环境：全局调度器只负责遍历，实际区块操作派发到对应区域线程
+            org.bukkit.Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, scheduledTask -> {
+                if (!isLimitEnabled()) {
+                    return;
+                }
+                
+                // 遍历所有世界的所有已加载区块
+                for (World world : plugin.getServer().getWorlds()) {
+                    for (Chunk chunk : world.getLoadedChunks()) {
+                        final World targetWorld = world;
+                        final int cx = chunk.getX();
+                        final int cz = chunk.getZ();
+                        org.bukkit.Bukkit.getRegionScheduler().execute(plugin, targetWorld, cx, cz, () -> {
+                            if (targetWorld.isChunkLoaded(cx, cz)) {
+                                checkAndCleanChunk(targetWorld.getChunkAt(cx, cz));
+                            }
+                        });
+                    }
+                }
+            }, 1L, checkInterval);
+        } else {
+            // 非 Folia 环境：使用同步调度器在主线程执行实体操作
             org.bukkit.Bukkit.getScheduler().runTaskTimer(plugin, () -> {
                 if (!isLimitEnabled()) {
                     return;
@@ -130,21 +156,7 @@ public class ChunkItemLimitListener implements Listener {
                         checkAndCleanChunk(chunk);
                     }
                 }
-            }, 0L, checkInterval);
-        } else {
-            // 非 Folia 环境：使用传统调度器
-            org.bukkit.Bukkit.getScheduler().runTaskTimerAsynchronously(plugin, () -> {
-                if (!isLimitEnabled()) {
-                    return;
-                }
-                
-                // 遍历所有世界的所有已加载区块
-                for (World world : plugin.getServer().getWorlds()) {
-                    for (Chunk chunk : world.getLoadedChunks()) {
-                        checkAndCleanChunk(chunk);
-                    }
-                }
-            }, 0L, checkInterval);
+            }, 1L, checkInterval);
         }
     }
     

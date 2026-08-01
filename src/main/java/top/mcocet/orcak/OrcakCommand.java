@@ -8,6 +8,7 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.util.ArrayList;
@@ -104,6 +105,18 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
                 break;
             case "unlockpos":
                 handleUnlockPos(sender, args);
+                break;
+            case "addbanned":
+                handleAddBannedItem(sender, args);
+                break;
+            case "removebanned":
+                handleRemoveBannedItem(sender, args);
+                break;
+            case "listbanned":
+                handleListBannedItems(sender, args);
+                break;
+            case "fill":
+                handleFill(sender, args);
                 break;
             case "help":
             default:
@@ -206,6 +219,10 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/orcak lockpos <玩家> [x] [y] [z] [世界] - 锁定玩家坐标，无法移动");
         sender.sendMessage("§7         不指定坐标时锁定玩家当前坐标，指定坐标时锁定到指定坐标");
         sender.sendMessage("§7/orcak unlockpos <玩家> - 解除玩家坐标锁定");
+        sender.sendMessage("§7/orcak addbanned - 将手中物品添加到违禁物品列表");
+        sender.sendMessage("§7/orcak removebanned <索引> - 移除指定位置的违禁物品");
+        sender.sendMessage("§7/orcak listbanned - 列出所有违禁物品");
+        sender.sendMessage("§7/orcak fill <x1> <y1> <z1> <x2> <y2> <z2> <方块> [模式] [替换方块] - 无限制填充区域");
         sender.sendMessage("§7模式: survival, creative, adventure, spectator");
         sender.sendMessage("§7/orcak crash <玩家> [模式] - 对恶意玩家执行客户端崩溃反击");
         sender.sendMessage("§7/orcak reload - 重载配置文件");
@@ -927,6 +944,10 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
             subCommands.add("info");
             subCommands.add("lockpos");
             subCommands.add("unlockpos");
+            subCommands.add("addbanned");
+            subCommands.add("removebanned");
+            subCommands.add("listbanned");
+            subCommands.add("fill");
             subCommands.add("help");
             return subCommands.stream()
                     .filter(s -> s.toLowerCase().startsWith(args[0].toLowerCase()))
@@ -1286,5 +1307,117 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         Object stack = itemStackClass.getConstructor().newInstance();
         // 设置恶意 NBT
         return stack;
+    }
+    
+    /**
+     * 处理添加违禁物品命令
+     */
+    private void handleAddBannedItem(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("orcak.admin.banneditem")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return;
+        }
+
+        if (!(sender instanceof Player)) {
+            sender.sendMessage("§c此命令只能由玩家使用。");
+            return;
+        }
+
+        Player player = (Player) sender;
+        ItemStack item = player.getInventory().getItemInMainHand();
+
+        if (item == null || item.getType() == org.bukkit.Material.AIR) {
+            sender.sendMessage("§c请手持要添加的物品！");
+            return;
+        }
+
+        // 使用新的管理器添加
+        boolean success = plugin.getBannedItemsManager().addBannedItem(item);
+
+        if (success) {
+            sender.sendMessage("§a已将物品 §f" + item.getType().name() + " §a添加到违禁物品列表！");
+            plugin.getLogger().info("[违禁物品] " + sender.getName() + " 添加了违禁物品: " + item.getType().name());
+        } else {
+            sender.sendMessage("§c该物品已在违禁物品列表中！");
+        }
+    }
+    
+    /**
+     * 处理移除违禁物品命令
+     */
+    private void handleRemoveBannedItem(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("orcak.admin.banneditem")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return;
+        }
+
+        if (args.length < 2) {
+            sender.sendMessage("§c用法: /orcak removebanned <索引>");
+            sender.sendMessage("§7使用 /orcak listbanned 查看所有违禁物品及其索引");
+            return;
+        }
+
+        int index;
+        try {
+            index = Integer.parseInt(args[1]);
+        } catch (NumberFormatException e) {
+            sender.sendMessage("§c索引必须为数字！");
+            return;
+        }
+
+        // 使用新的管理器移除
+        ItemStack removedItem = plugin.getBannedItemsManager().removeBannedItem(index);
+
+        if (removedItem != null) {
+            sender.sendMessage("§a已从违禁物品列表中移除: §f" + removedItem.getType().name());
+            plugin.getLogger().info("[违禁物品] " + sender.getName() + " 移除了违禁物品: " + removedItem.getType().name());
+        } else {
+            sender.sendMessage("§c无效的索引！范围: 0 - " + (plugin.getBannedItemsManager().getBannedItemCount() - 1));
+        }
+    }
+    
+    /**
+     * 处理列出违禁物品命令
+     */
+    private void handleListBannedItems(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("orcak.admin.banneditem")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return;
+        }
+
+        int count = plugin.getBannedItemsManager().getBannedItemCount();
+
+        if (count == 0) {
+            sender.sendMessage("§e违禁物品列表为空。");
+            return;
+        }
+
+        sender.sendMessage("§6========== §e违禁物品列表 §6==========");
+        sender.sendMessage("§7共 " + count + " 个违禁物品");
+        sender.sendMessage("");
+
+        for (int i = 0; i < count; i++) {
+            ItemStack item = plugin.getBannedItemsManager().getBannedItem(i);
+            String itemName = item != null ? item.getType().name() : "未知物品";
+            sender.sendMessage("§f[" + i + "] §7- §f" + itemName);
+        }
+    }
+    
+    /**
+     * 处理 fill 子命令 - 无方块数量限制的填充
+     */
+    private void handleFill(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("orcak.admin.fill")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return;
+        }
+        
+        // 构建 fill 命令的参数（去掉 "fill" 子命令本身）
+        String[] fillArgs = new String[args.length - 1];
+        System.arraycopy(args, 1, fillArgs, 0, args.length - 1);
+        
+        // 调用 FillCommand 的逻辑
+        FillCommand fillCommand = new FillCommand(plugin);
+        fillCommand.onCommand(sender, null, "fill", fillArgs);
     }
 }

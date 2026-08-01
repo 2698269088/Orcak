@@ -7,6 +7,7 @@ public final class Orcak extends JavaPlugin {
     private ConfigManager configManager;
     private DatabaseManager databaseManager;
     private boolean isGlobalMuted = false;
+    private BannedItemsManager bannedItemsManager;
     
     // 存储被锁定位置的玩家及其锁定位置
     private final java.util.Map<org.bukkit.entity.Player, org.bukkit.Location> lockedPositions = new java.util.HashMap<>();
@@ -18,6 +19,9 @@ public final class Orcak extends JavaPlugin {
         
         // 创建help.txt文件（如果不存在）
         configManager.createHelpFile();
+
+        // 初始化违禁物品管理器
+        bannedItemsManager = new BannedItemsManager(this);
         
         // 注册help命令监听器
         getServer().getPluginManager().registerEvents(new HelpCommandExecutor(this, configManager), this);
@@ -63,6 +67,12 @@ public final class Orcak extends JavaPlugin {
         
         // 注册踢人次数限制监听器
         getServer().getPluginManager().registerEvents(new KickLimitListener(this, configManager), this);
+        
+        // 注册违禁物品监听器
+        getServer().getPluginManager().registerEvents(new BannedItemListener(this, configManager, bannedItemsManager), this);
+
+        // 注册物品数量限制监听器
+        getServer().getPluginManager().registerEvents(new ItemLimitListener(this, configManager), this);
 
         // 初始化自定义帮助命令处理器
         CustomHelpCommand customHelpCommand = new CustomHelpCommand(this, configManager);
@@ -244,5 +254,9 @@ public final class Orcak extends JavaPlugin {
                 }
             }
         }
+    }
+
+    public BannedItemsManager getBannedItemsManager() {
+        return bannedItemsManager;
     }
 }
