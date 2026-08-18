@@ -1,5 +1,15 @@
-# Orcak插件配置文件
-# 配置选项将在未来版本中添加
+# 数据库设置
+database:
+  # 数据库类型: sqlite 或 mysql
+  type: sqlite
+  # MySQL 配置（仅在 type 为 mysql 时生效）
+  mysql:
+    host: localhost
+    port: 3306
+    database: orcak
+    username: root
+    password: ""
+    use-ssl: false
 
 # 违禁物品设置
 banned-items:
@@ -76,6 +86,75 @@ custom-help:
   show-error-messages: true
   # 文件不存在时的提示消息
   file-not-found-message: "&c未找到该命令的帮助文档！"
+
+# 临时封禁投票设置
+# 玩家可以通过投票来封禁违规玩家，防止盗号者破坏游戏
+temp-ban-vote:
+  # 是否启用临时封禁投票功能
+  enabled: true
+  # 默认封禁时长（分钟），默认1小时
+  default-duration-minutes: 60
+  # 投票通过所需的同意比例（0.0-1.0），默认50%
+  required-agree-percentage: 0.5
+  # 最低同意玩家数量，防止少数人恶意投票
+  min-agree-players: 3
+  # 投票持续时间（分钟），超过此时间后投票自动结束
+  vote-duration-minutes: 5
+  # 投票发起冷却时间（分钟），同一玩家不能频繁发起投票
+  player-cooldown-minutes: 10
+  # 同一目标玩家被投票冷却时间（分钟），防止针对同一玩家频繁投票
+  target-cooldown-minutes: 30
+  # 是否通知所有玩家投票结果
+  broadcast-results: true
+  # 封禁消息（{reason} 会被替换为封禁理由，{duration} 会被替换为封禁时长）
+  ban-message: "&c你已被玩家投票封禁！\n&7理由: &f{reason}\n&7时长: &f{duration}\n&7如有异议请联系管理员"
+  # 投票发起消息
+  vote-start-message: "&e玩家 &f{target} &e被发起封禁投票！\n&7理由: &f{reason}\n&7输入 &a/tdban agree &7同意，&c/tdban disagree &7反对"
+  # 投票通过消息
+  vote-pass-message: "&c投票通过！玩家 &f{target} &c已被封禁 &f{duration}"
+  # 投票未通过消息
+  vote-fail-message: "&e投票未通过。同意票数: &f{agree}&e，反对票数: &f{disagree}"
+  # 是否记录封禁日志
+  log-actions: true
+
+# 玩家信息计分板设置
+scoreboard:
+  # 是否启用计分板功能
+  enabled: true
+  # 计分板标题（支持 & 颜色代码）
+  title: "&6&l服务器信息"
+  # 更新间隔（tick），20 tick = 1秒
+  update-interval-ticks: 20
+  # 是否默认给新加入的玩家显示
+  default-show: true
+  # 显示的行内容
+  # 可用占位符：
+  #   player_name - 玩家名称
+  #   play_time - 游戏时间
+  #   kills - 击杀数
+  #   deaths - 死亡数
+  #   kd_ratio - K/D比率
+  #   online_players - 在线玩家数
+  #   world - 当前世界
+  #   time - 现实时间
+  #   server_tps - 服务器TPS
+  #   ping - 网络延迟
+  #   coordinates - 坐标
+  #   money - 金币（需要经济插件）
+  #   blank - 空行
+  lines:
+    - "player_name"
+    - "blank"
+    - "play_time"
+    - "kills"
+    - "deaths"
+    - "kd_ratio"
+    - "blank"
+    - "online_players"
+    - "world"
+    - "time"
+    - "blank"
+    - "server_tps"
 
 # 称号系统设置
 title-system:
@@ -258,6 +337,23 @@ command-limit:
   kick-message: "&c你已被踢出服务器！原因：短时间内执行过多的敏感命令！"
   # 是否记录踢出日志
   log-kick: true
+
+# 攻击频率限制设置
+attack-rate-limit:
+  # 是否启用攻击频率限制功能
+  enabled: true
+  # 最小攻击间隔（毫秒），默认200ms
+  min-interval-ms: 200
+  # 管理员是否不受限制
+  bypass-for-admins: true
+  # 当攻击被拦截时是否发送提示给玩家
+  send-warning: true
+  # 警告消息内容（{elapsed} 会被替换为实际间隔，{interval} 会被替换为最小间隔）
+  warning-message: "&c你的攻击速度过快！请等待 {interval}ms 后再攻击"
+  # 限制攻击频率的武器列表（使用Minecraft原版物品名称）
+  # 不在列表中的武器不做限制
+  restricted-weapons:
+    - "MACE"
 
 # 玩家伤害限制设置
 damage-limit:

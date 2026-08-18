@@ -31,6 +31,11 @@ public class OrcakGuiManager {
      * 打开主面板
      */
     public void openMainPanel(Player player) {
+        // 权限检查：只有管理员才能打开管理面板
+        if (!player.hasPermission("orcak.admin")) {
+            player.sendMessage("§c你没有权限打开管理面板！");
+            return;
+        }
         SimpleMenu menu = new SimpleMenu("§6§lOrcak 管理面板", 5);
 
         // 边框
@@ -106,6 +111,11 @@ public class OrcakGuiManager {
      * 打开玩家管理面板
      */
     public void openPlayerManager(Player viewer) {
+        // 权限检查
+        if (!viewer.hasPermission("orcak.admin")) {
+            viewer.sendMessage("§c你没有权限打开此面板！");
+            return;
+        }
         SimpleMenu menu = new SimpleMenu("§e§l玩家管理", 6);
         SimpleMenuItem border = new SimpleMenuItem(Material.GRAY_STAINED_GLASS_PANE, " ");
         menu.fillBorder(border);
@@ -155,6 +165,11 @@ public class OrcakGuiManager {
      * 打开游戏模式管理面板
      */
     public void openGameModeManager(Player player) {
+        // 权限检查
+        if (!player.hasPermission("orcak.admin")) {
+            player.sendMessage("§c你没有权限打开此面板！");
+            return;
+        }
         SimpleMenu menu = new SimpleMenu("§b§l游戏模式管理", 5);
         SimpleMenuItem border = new SimpleMenuItem(Material.BLUE_STAINED_GLASS_PANE, " ");
         menu.fillBorder(border);
@@ -201,6 +216,11 @@ public class OrcakGuiManager {
      * 打开位置锁定管理面板
      */
     public void openPositionManager(Player player) {
+        // 权限检查
+        if (!player.hasPermission("orcak.admin")) {
+            player.sendMessage("§c你没有权限打开此面板！");
+            return;
+        }
         SimpleMenu menu = new SimpleMenu("§a§l位置锁定管理", 5);
         SimpleMenuItem border = new SimpleMenuItem(Material.LIME_STAINED_GLASS_PANE, " ");
         menu.fillBorder(border);
@@ -246,6 +266,11 @@ public class OrcakGuiManager {
      * 打开聊天管理面板
      */
     public void openChatManager(Player player) {
+        // 权限检查
+        if (!player.hasPermission("orcak.admin")) {
+            player.sendMessage("§c你没有权限打开此面板！");
+            return;
+        }
         SimpleMenu menu = new SimpleMenu("§d§l聊天管理", 4);
         SimpleMenuItem border = new SimpleMenuItem(Material.PURPLE_STAINED_GLASS_PANE, " ");
         menu.fillBorder(border);
@@ -287,6 +312,11 @@ public class OrcakGuiManager {
      * 打开禁言玩家管理面板
      */
     public void openMutedPlayersManager(Player player) {
+        // 权限检查
+        if (!player.hasPermission("orcak.admin")) {
+            player.sendMessage("§c你没有权限打开此面板！");
+            return;
+        }
         SimpleMenu menu = new SimpleMenu("§c§l禁言管理", 5);
         SimpleMenuItem border = new SimpleMenuItem(Material.RED_STAINED_GLASS_PANE, " ");
         menu.fillBorder(border);
@@ -332,6 +362,11 @@ public class OrcakGuiManager {
      * 打开违禁物品管理面板
      */
     public void openBannedItemsManager(Player player) {
+        // 权限检查
+        if (!player.hasPermission("orcak.admin")) {
+            player.sendMessage("§c你没有权限打开此面板！");
+            return;
+        }
         SimpleMenu menu = new SimpleMenu("§c§l违禁物品管理", 4);
         SimpleMenuItem border = new SimpleMenuItem(Material.RED_STAINED_GLASS_PANE, " ");
         menu.fillBorder(border);
@@ -374,6 +409,11 @@ public class OrcakGuiManager {
      * 打开统计信息面板
      */
     public void openStatsPanel(Player player) {
+        // 权限检查
+        if (!player.hasPermission("orcak.admin")) {
+            player.sendMessage("§c你没有权限打开此面板！");
+            return;
+        }
         SimpleMenu menu = new SimpleMenu("§6§l统计信息", 5);
         SimpleMenuItem border = new SimpleMenuItem(Material.YELLOW_STAINED_GLASS_PANE, " ");
         menu.fillBorder(border);
@@ -501,14 +541,14 @@ public class OrcakGuiManager {
         menu.setItem(1, 4, new SimpleMenuItem(Material.NAME_TAG, "§6§l当前称号", currentTitleLore));
         
         // 返回按钮（第2行第8列）
-        menu.setItem(1, 7, new SimpleMenuItem(Material.ARROW, "§7返回",
-                "§7点击返回上一级").onClick(e -> {
-            if (adminMode) {
-                openPlayerManager(viewer);
-            } else {
-                openMainPanel(viewer);
-            }
-        }));
+        if (adminMode) {
+            menu.setItem(1, 7, new SimpleMenuItem(Material.ARROW, "§7返回",
+                    "§7点击返回玩家管理").onClick(e -> openPlayerManager(viewer)));
+        } else {
+            // 普通玩家模式：显示关闭按钮而不是返回按钮
+            menu.setItem(1, 7, new SimpleMenuItem(Material.BARRIER, "§c§l关闭",
+                    "§7点击关闭面板").onClick(e -> viewer.closeInventory()));
+        }
         
         // 添加称号选项
         int startIndex = currentPage * itemsPerPage;

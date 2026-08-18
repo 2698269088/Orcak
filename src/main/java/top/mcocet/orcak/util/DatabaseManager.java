@@ -9,18 +9,23 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.List;
+import java.util.ArrayList;
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
 import top.mcocet.orcak.util.PlayerStats;
+import top.mcocet.orcak.database.Database;
+import top.mcocet.orcak.database.DatabaseFactory;
+import top.mcocet.orcak.database.PlayerStatsData;
 
 /**
- * SQLite数据库管理类
- * 负责玩家数据的存储和读取
+ * 数据库管理类
+ * 负责玩家数据的存储和读取，支持 SQLite 和 MySQL
  */
 public class DatabaseManager {
     
     private final JavaPlugin plugin;
-    private Connection connection;
+    private Database database;
     private final Map<UUID, PlayerStats> playerStatsCache;
     private final Map<UUID, Long> playerLoginTimes; // 记录玩家登录时间
     
@@ -35,196 +40,64 @@ public class DatabaseManager {
      * 初始化数据库连接和表结构
      */
     private void initializeDatabase() {
-        try {
-            // 创建数据库文件路径
-            File dataFolder = plugin.getDataFolder();
-            if (!dataFolder.exists()) {
-                dataFolder.mkdirs();
-            }
-            
-            File dbFile = new File(dataFolder, "players.db");
-            
-            // 加载SQLite驱动并建立连接
-            Class.forName("org.sqlite.JDBC");
-            connection = DriverManager.getConnection("jdbc:sqlite:" + dbFile.getAbsolutePath());
-            
-            // 启用WAL模式以提高并发性能
-            try (Statement stmt = connection.createStatement()) {
-                stmt.execute("PRAGMA journal_mode=WAL;");
-                stmt.execute("PRAGMA foreign_keys=ON;");
-            }
-            
-            // 创建玩家数据表
-            createTables();
-            
-            plugin.getLogger().info("SQLite数据库初始化成功！");
-            
-        } catch (ClassNotFoundException e) {
-            plugin.getLogger().severe("无法找到SQLite驱动: " + e.getMessage());
-        } catch (SQLException e) {
-            plugin.getLogger().severe("数据库初始化失败: " + e.getMessage());
-            e.printStackTrace();
+        String dbType = plugin.getConfig().getString("database.type", "sqlite");
+        Map<String, Object> dbConfig = new HashMap<>();
+        
+        if (dbType.equalsIgnoreCase("mysql")) {
+            dbConfig.put("host", plugin.getConfig().getString("database.mysql.host", "localhost"));
+            dbConfig.put("port", plugin.getConfig().getInt("database.mysql.port", 3306));
+            dbConfig.put("database", plugin.getConfig().getString("database.mysql.database", "orcak"));
+            dbConfig.put("username", plugin.getConfig().getString("database.mysql.username", "root"));
+            dbConfig.put("password", plugin.getConfig().getString("database.mysql.password", ""));
+            dbConfig.put("use-ssl", plugin.getConfig().getBoolean("database.mysql.use-ssl", false));
         }
+        
+        this.database = DatabaseFactory.createDatabase(plugin, dbType, dbConfig);
     }
     
     /**
-     * 创建数据表
+     * 获取数据库类型
      */
-    private void createTables() throws SQLException {
-        String createTableSQL = """
-            CREATE TABLE IF NOT EXISTS player_stats (
-                player_uuid TEXT PRIMARY KEY,
-                player_name TEXT NOT NULL,
-                play_time INTEGER DEFAULT 0,
-                last_login_time INTEGER DEFAULT 0,
-                kills INTEGER DEFAULT 0,
-                deaths INTEGER DEFAULT 0,
-                name_color TEXT DEFAULT '&f',
-                message_color TEXT DEFAULT '&7',
-                is_muted INTEGER DEFAULT 0,
-                is_pos_locked INTEGER DEFAULT 0,
-                locked_world TEXT DEFAULT '',
-                locked_x REAL DEFAULT 0.0,
-                locked_y REAL DEFAULT 0.0,
-                locked_z REAL DEFAULT 0.0,
-                title TEXT DEFAULT '',
-                title_locked INTEGER DEFAULT 0,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            );
-            """;
-        
-        try (Statement stmt = connection.createStatement()) {
-            stmt.execute(createTableSQL);
-            
-            // 检查并添加新列（兼容旧数据库）
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN name_color TEXT DEFAULT '&f';");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN message_color TEXT DEFAULT '&7';");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN is_muted INTEGER DEFAULT 0;");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN is_pos_locked INTEGER DEFAULT 0;");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN locked_world TEXT DEFAULT '';");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN locked_x REAL DEFAULT 0.0;");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN locked_y REAL DEFAULT 0.0;");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN locked_z REAL DEFAULT 0.0;");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN title TEXT DEFAULT '';");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-            try {
-                stmt.execute("ALTER TABLE player_stats ADD COLUMN title_locked INTEGER DEFAULT 0;");
-            } catch (SQLException e) {
-                // 列已存在，忽略错误
-            }
-        }
+    public String getDatabaseType() {
+        return database != null ? database.getType() : "unknown";
     }
-
+    
     /**
-     * 获取数据库连接（带健康检查）
+     * 获取数据库连接（供需要直接操作数据库的监听器使用）
      */
     public Connection getConnection() {
-        try {
-            if (connection == null || connection.isClosed()) {
-                plugin.getLogger().warning("检测到数据库连接已关闭，尝试恢复...");
-                File dbFile = new File(plugin.getDataFolder(), "players.db");
-                connection = DriverManager.getConnection("jdbc:sqlite:" + dbFile.getAbsolutePath());
-                // 重新启用 WAL
-                try (Statement stmt = connection.createStatement()) {
-                    stmt.execute("PRAGMA journal_mode=WAL;");
-                    stmt.execute("PRAGMA foreign_keys=ON;");
-                }
-                plugin.getLogger().info("数据库连接已自动恢复");
-            }
-            return connection;
-        } catch (SQLException e) {
-            plugin.getLogger().severe("获取数据库连接失败: " + e.getMessage());
-            return null;
-        }
+        return database != null ? database.getConnection() : null;
+    }
+    
+    /**
+     * 导出所有玩家数据（用于迁移）
+     */
+    public List<PlayerStatsData> exportAllPlayerStats() {
+        return database.exportAllPlayerStats();
     }
     
     /**
      * 保存或更新玩家统计数据
      */
     public synchronized void savePlayerStats(PlayerStats stats) {
-        String sql = """
-            INSERT INTO player_stats (player_uuid, player_name, play_time, last_login_time, kills, deaths, name_color, message_color, is_muted, is_pos_locked, locked_world, locked_x, locked_y, locked_z, title, title_locked, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(player_uuid) DO UPDATE SET
-                player_name = excluded.player_name,
-                play_time = excluded.play_time,
-                last_login_time = excluded.last_login_time,
-                kills = excluded.kills,
-                deaths = excluded.deaths,
-                name_color = excluded.name_color,
-                message_color = excluded.message_color,
-                is_muted = excluded.is_muted,
-                is_pos_locked = excluded.is_pos_locked,
-                locked_world = excluded.locked_world,
-                locked_x = excluded.locked_x,
-                locked_y = excluded.locked_y,
-                locked_z = excluded.locked_z,
-                title = excluded.title,
-                title_locked = excluded.title_locked,
-                updated_at = CURRENT_TIMESTAMP;
-            """;
+        PlayerStatsData data = new PlayerStatsData(stats.getPlayerId(), stats.getPlayerName());
+        data.setPlayTime(stats.getPlayTime());
+        data.setLastLoginTime(stats.getLastLoginTime());
+        data.setKills(stats.getKills());
+        data.setDeaths(stats.getDeaths());
+        data.setNameColor(stats.getNameColor());
+        data.setMessageColor(stats.getMessageColor());
+        data.setMuted(stats.isMuted());
+        data.setPosLocked(stats.isPosLocked());
+        data.setLockedWorld(stats.getLockedWorld());
+        data.setLockedX(stats.getLockedX());
+        data.setLockedY(stats.getLockedY());
+        data.setLockedZ(stats.getLockedZ());
+        data.setTitle(stats.getTitle());
+        data.setTitleLocked(stats.isTitleLocked());
         
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
-            pstmt.setString(1, stats.getPlayerId().toString());
-            pstmt.setString(2, stats.getPlayerName());
-            pstmt.setLong(3, stats.getPlayTime());
-            pstmt.setLong(4, stats.getLastLoginTime());
-            pstmt.setInt(5, stats.getKills());
-            pstmt.setInt(6, stats.getDeaths());
-            pstmt.setString(7, stats.getNameColor());
-            pstmt.setString(8, stats.getMessageColor());
-            pstmt.setInt(9, stats.isMuted() ? 1 : 0);
-            pstmt.setInt(10, stats.isPosLocked() ? 1 : 0);
-            pstmt.setString(11, stats.getLockedWorld());
-            pstmt.setDouble(12, stats.getLockedX());
-            pstmt.setDouble(13, stats.getLockedY());
-            pstmt.setDouble(14, stats.getLockedZ());
-            pstmt.setString(15, stats.getTitle());
-            pstmt.setInt(16, stats.isTitleLocked() ? 1 : 0);
-            pstmt.executeUpdate();
-            
-            // 更新缓存
-            playerStatsCache.put(stats.getPlayerId(), stats);
-            
-        } catch (SQLException e) {
-            plugin.getLogger().severe("保存玩家数据失败: " + stats.getPlayerName() + " - " + e.getMessage());
-        }
+        database.savePlayerStats(data);
+        playerStatsCache.put(stats.getPlayerId(), stats);
     }
     
     /**
@@ -236,48 +109,31 @@ public class DatabaseManager {
             return playerStatsCache.get(playerId);
         }
         
-        String sql = "SELECT * FROM player_stats WHERE player_uuid = ?;";
+        PlayerStatsData data = database.loadPlayerStats(playerId, playerName);
         
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
-            pstmt.setString(1, playerId.toString());
+        if (data != null) {
+            PlayerStats stats = new PlayerStats(
+                playerId,
+                playerName,
+                data.getPlayTime(),
+                data.getLastLoginTime(),
+                data.getKills(),
+                data.getDeaths(),
+                data.getNameColor(),
+                data.getMessageColor(),
+                data.isMuted()
+            );
             
-            try (ResultSet rs = pstmt.executeQuery()) {
-                if (rs.next()) {
-                    PlayerStats stats = new PlayerStats(
-                        playerId,
-                        playerName,
-                        rs.getLong("play_time"),
-                        rs.getLong("last_login_time"),
-                        rs.getInt("kills"),
-                        rs.getInt("deaths"),
-                        rs.getString("name_color"),
-                        rs.getString("message_color"),
-                        rs.getInt("is_muted") == 1
-                    );
-                    
-                    // 设置位置锁定信息
-                    stats.setPosLocked(rs.getInt("is_pos_locked") == 1);
-                    stats.setLockedWorld(rs.getString("locked_world"));
-                    stats.setLockedX(rs.getDouble("locked_x"));
-                    stats.setLockedY(rs.getDouble("locked_y"));
-                    stats.setLockedZ(rs.getDouble("locked_z"));
-                    stats.setTitle(rs.getString("title"));
-                    
-                    // 设置称号锁定状态（兼容旧数据库）
-                    try {
-                        stats.setTitleLocked(rs.getInt("title_locked") == 1);
-                    } catch (SQLException e) {
-                        // 旧数据库可能没有此字段，默认为false
-                        stats.setTitleLocked(false);
-                    }
-                    
-                    // 加入缓存
-                    playerStatsCache.put(playerId, stats);
-                    return stats;
-                }
-            }
-        } catch (SQLException e) {
-            plugin.getLogger().severe("加载玩家数据失败: " + playerName + " - " + e.getMessage());
+            stats.setPosLocked(data.isPosLocked());
+            stats.setLockedWorld(data.getLockedWorld());
+            stats.setLockedX(data.getLockedX());
+            stats.setLockedY(data.getLockedY());
+            stats.setLockedZ(data.getLockedZ());
+            stats.setTitle(data.getTitle());
+            stats.setTitleLocked(data.isTitleLocked());
+            
+            playerStatsCache.put(playerId, stats);
+            return stats;
         }
         
         // 如果数据库中不存在，创建新的统计数据
@@ -364,13 +220,8 @@ public class DatabaseManager {
         // 保存所有在线玩家的数据
         playerStatsCache.values().forEach(this::savePlayerStats);
         
-        try {
-            if (connection != null && !connection.isClosed()) {
-                connection.close();
-                plugin.getLogger().info("数据库连接已关闭");
-            }
-        } catch (SQLException e) {
-            plugin.getLogger().severe("关闭数据库连接失败: " + e.getMessage());
+        if (database != null) {
+            database.close();
         }
     }
     
@@ -601,107 +452,35 @@ public class DatabaseManager {
     }
 
     /**
+     * 删除玩家数据
+     */
+    public synchronized boolean deletePlayerStats(UUID playerId) {
+        // 从缓存中移除
+        playerStatsCache.remove(playerId);
+        playerLoginTimes.remove(playerId);
+        
+        // 从数据库中删除
+        return database.deletePlayerStats(playerId);
+    }
+
+    /**
      * 获取所有玩家列表（来自 player_ips 表）
      */
     public synchronized java.util.List<Map<String, Object>> getAllPlayers() {
-        java.util.List<Map<String, Object>> players = new java.util.ArrayList<>();
-        String sql = "SELECT player_uuid, player_name, ip_address, first_ip, first_login_time, last_login_time, login_count FROM player_ips ORDER BY first_login_time DESC;";
-
-        try (PreparedStatement pstmt = connection.prepareStatement(sql);
-             ResultSet rs = pstmt.executeQuery()) {
-            while (rs.next()) {
-                Map<String, Object> player = new java.util.HashMap<>();
-                player.put("uuid", rs.getString("player_uuid"));
-                player.put("name", rs.getString("player_name"));
-                player.put("ip", rs.getString("ip_address"));
-                player.put("first_ip", rs.getString("first_ip"));
-                player.put("first_login_time", rs.getLong("first_login_time"));
-                player.put("last_login_time", rs.getLong("last_login_time"));
-                player.put("login_count", rs.getInt("login_count"));
-                players.add(player);
-            }
-        } catch (SQLException e) {
-            plugin.getLogger().severe("查询所有玩家列表失败: " + e.getMessage());
-        }
-        return players;
+        return database.getAllPlayers();
     }
 
     /**
      * 获取指定玩家的IP详细信息（来自 player_ips 表）
      */
     public synchronized Map<String, Object> getPlayerIpInfo(String playerName) {
-        String sql = "SELECT player_uuid, player_name, ip_address, first_ip, first_login_time, last_login_time, login_count FROM player_ips WHERE player_name = ?;";
-
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
-            pstmt.setString(1, playerName);
-            try (ResultSet rs = pstmt.executeQuery()) {
-                if (rs.next()) {
-                    Map<String, Object> info = new java.util.HashMap<>();
-                    info.put("uuid", rs.getString("player_uuid"));
-                    info.put("name", rs.getString("player_name"));
-                    info.put("ip", rs.getString("ip_address"));
-                    info.put("first_ip", rs.getString("first_ip"));
-                    info.put("first_login_time", rs.getLong("first_login_time"));
-                    info.put("last_login_time", rs.getLong("last_login_time"));
-                    info.put("login_count", rs.getInt("login_count"));
-                    return info;
-                }
-            }
-        } catch (SQLException e) {
-            plugin.getLogger().severe("查询玩家IP信息失败: " + playerName + " - " + e.getMessage());
-        }
-        return null;
+        return database.getPlayerIpInfo(playerName);
     }
 
     /**
      * 获取 player_stats 表中的所有玩家列表（包含没有IP记录的玩家）
      */
     public synchronized java.util.List<Map<String, Object>> getAllStatsPlayers() {
-        java.util.List<Map<String, Object>> players = new java.util.ArrayList<>();
-        String sql = """
-            SELECT
-                s.player_uuid,
-                s.player_name,
-                s.play_time,
-                s.last_login_time,
-                s.kills,
-                s.deaths,
-                s.name_color,
-                s.message_color,
-                s.is_muted,
-                i.ip_address,
-                i.first_ip,
-                i.first_login_time AS ip_first_login,
-                i.last_login_time AS ip_last_login,
-                i.login_count
-            FROM player_stats s
-            LEFT JOIN player_ips i ON s.player_uuid = i.player_uuid
-            ORDER BY s.created_at DESC;
-            """;
-
-        try (PreparedStatement pstmt = connection.prepareStatement(sql);
-             ResultSet rs = pstmt.executeQuery()) {
-            while (rs.next()) {
-                Map<String, Object> player = new java.util.HashMap<>();
-                player.put("uuid", rs.getString("player_uuid"));
-                player.put("name", rs.getString("player_name"));
-                player.put("play_time", rs.getLong("play_time"));
-                player.put("last_login_time", rs.getLong("last_login_time"));
-                player.put("kills", rs.getInt("kills"));
-                player.put("deaths", rs.getInt("deaths"));
-                player.put("name_color", rs.getString("name_color"));
-                player.put("message_color", rs.getString("message_color"));
-                player.put("is_muted", rs.getInt("is_muted") == 1);
-                player.put("ip", rs.getString("ip_address"));
-                player.put("first_ip", rs.getString("first_ip"));
-                player.put("ip_first_login", rs.getLong("ip_first_login"));
-                player.put("ip_last_login", rs.getLong("ip_last_login"));
-                player.put("login_count", rs.getInt("login_count"));
-                players.add(player);
-            }
-        } catch (SQLException e) {
-            plugin.getLogger().severe("查询所有统计玩家列表失败: " + e.getMessage());
-        }
-        return players;
+        return database.getAllStatsPlayers();
     }
 }

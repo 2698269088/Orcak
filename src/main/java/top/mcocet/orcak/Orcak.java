@@ -1,11 +1,7 @@
 package top.mcocet.orcak;
 
 import org.bukkit.plugin.java.JavaPlugin;
-import top.mcocet.orcak.command.ChatColorCommand;
-import top.mcocet.orcak.command.OrcakCommand;
-import top.mcocet.orcak.command.StatCommandExecutor;
-import top.mcocet.orcak.command.SuicideCommand;
-import top.mcocet.orcak.command.TitleCommand;
+import top.mcocet.orcak.command.*;
 import top.mcocet.orcak.gui.GuiListener;
 import top.mcocet.orcak.gui.OrcakGuiManager;
 import top.mcocet.orcak.listener.*;
@@ -19,6 +15,9 @@ public final class Orcak extends JavaPlugin {
     private boolean isGlobalMuted = false;
     private BannedItemsManager bannedItemsManager;
     private OrcakGuiManager guiManager;
+    private TempBanManager tempBanManager;
+    private ScoreboardManager scoreboardManager;
+
 
     // 存储被锁定位置的玩家及其锁定位置
     private final java.util.Map<org.bukkit.entity.Player, org.bukkit.Location> lockedPositions = new java.util.HashMap<>();
@@ -30,6 +29,9 @@ public final class Orcak extends JavaPlugin {
 
         // 创建help.txt文件（如果不存在）
         configManager.createHelpFile();
+
+        // 初始化临时封禁投票管理器
+        tempBanManager = new TempBanManager(this);
 
         // 初始化违禁物品管理器
         bannedItemsManager = new BannedItemsManager(this);
@@ -60,6 +62,9 @@ public final class Orcak extends JavaPlugin {
 
         // 注册玩家伤害限制监听器
         getServer().getPluginManager().registerEvents(new DamageLimitListener(this, configManager), this);
+
+        // 注册攻击频率限制监听器
+        getServer().getPluginManager().registerEvents(new AttackRateLimitListener(this, configManager), this);
 
         // 注册药水效果限制监听器
         getServer().getPluginManager().registerEvents(new PotionLimitListener(this, configManager), this);
@@ -97,9 +102,16 @@ public final class Orcak extends JavaPlugin {
         getCommand("stat").setTabCompleter(statExecutor);
 
         // 注册orcak母命令执行器和补全器
-        OrcakCommand orcakExecutor = new OrcakCommand(this, databaseManager);
+        OrcakCommand orcakExecutor = new OrcakCommand(this, databaseManager, tempBanManager);
         getCommand("orcak").setExecutor(orcakExecutor);
         getCommand("orcak").setTabCompleter(orcakExecutor);
+
+        // 注册临时封禁投票命令
+        if (getConfigManager().getConfig().getBoolean("temp-ban-vote.enabled", true)) {
+            TempBanCommand tempBanExecutor = new TempBanCommand(this, tempBanManager);
+            getCommand("tdban").setExecutor(tempBanExecutor);
+            getCommand("tdban").setTabCompleter(tempBanExecutor);
+        }
 
         // 注册跟随清理监听器
         getServer().getPluginManager().registerEvents(new FollowCleanupListener(orcakExecutor), this);
@@ -125,6 +137,14 @@ public final class Orcak extends JavaPlugin {
         // 注册GUI事件监听器
         getServer().getPluginManager().registerEvents(new GuiListener(), this);
 
+        // 初始化计分板管理器
+        if (getConfigManager().getConfig().getBoolean("scoreboard.enabled", true)) {
+            scoreboardManager = new ScoreboardManager(this);
+            scoreboardManager.startUpdater();
+            // 注册计分板加入监听器
+            getServer().getPluginManager().registerEvents(new ScoreboardJoinListener(this), this);
+        }
+
         // 从数据库加载位置锁定信息
         loadPositionLocks();
 
@@ -140,6 +160,16 @@ public final class Orcak extends JavaPlugin {
         // 保存配置
         if (configManager != null) {
             configManager.saveConfig();
+        }
+
+        // 清理临时封禁投票管理器
+        if (tempBanManager != null) {
+            tempBanManager.cleanup();
+        }
+
+        // 清理计分板管理器
+        if (scoreboardManager != null) {
+            scoreboardManager.cleanup();
         }
 
         // 关闭数据库连接
@@ -287,5 +317,19 @@ public final class Orcak extends JavaPlugin {
      */
     public OrcakGuiManager getGuiManager() {
         return guiManager;
+    }
+
+    /**
+     * 获取计分板管理器实例
+     */
+    public ScoreboardManager getScoreboardManager() {
+        return scoreboardManager;
+    }
+
+    /**
+     * 获取数据库管理器实例
+     */
+    public DatabaseManager getDatabaseManager() {
+        return databaseManager;
     }
 }

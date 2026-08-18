@@ -1,5 +1,5 @@
 name: Orcak
-version: '1.10'
+version: '1.11'
 main: top.mcocet.orcak.Orcak
 api-version: '1.21'
 authors: [ MCOCET ]
@@ -24,13 +24,17 @@ commands:
     usage: /k
   orcak:
     description: Orcak 插件管理命令
-    usage: /orcak <sync|set|color|mute|unmute|muteall|say|follow|gamemode|reload|fill|help>
+    usage: /orcak <sync|set|color|mute|unmute|muteall|say|follow|gamemode|reload|list|listall|info|crash|lockpos|unlockpos|addbanned|removebanned|listbanned|fill|migrate|delete|gui|title|ground|help>
     permission: orcak.admin
   ctitle:
     description: 称号系统命令
     usage: /ctitle <set|clear|list|admin>
     aliases: [ch, ct]
     permission: orcak.command.title
+  tdban:
+    description: 临时封禁投票命令
+    usage: /tdban <玩家名> [理由] 或 /tdban agree/disagree
+    permission: orcak.command.tdban
 
 permissions:
   orcak.bypass.help:
@@ -90,6 +94,21 @@ permissions:
   orcak.admin.fill:
     description: 允许使用无限制填充命令
     default: op
+  orcak.admin.migrate:
+    description: 允许执行数据库迁移
+    default: op
+  orcak.admin.delete:
+    description: 允许删除玩家数据
+    default: op
   orcak.itemlimit.bypass:
     description: 允许绕过物品数量限制
+    default: op
+  orcak.command.tdban:
+    description: 允许使用临时封禁投票命令
+    default: true
+  orcak.admin.unban:
+    description: 允许解封被投票封禁的玩家
+    default: op
+  orcak.admin.adjustban:
+    description: 允许调整封禁时间
     default: op

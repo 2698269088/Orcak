@@ -21,9 +21,14 @@ import java.util.stream.Collectors;
 // Folia 兼容导入
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import top.mcocet.orcak.util.DatabaseManager;
+import top.mcocet.orcak.database.Database;
+import top.mcocet.orcak.database.DatabaseFactory;
+import top.mcocet.orcak.database.PlayerStatsData;
 import top.mcocet.orcak.listener.GameModeLockListener;
 import top.mcocet.orcak.Orcak;
 import top.mcocet.orcak.util.PlayerStats;
+import top.mcocet.orcak.util.TempBanManager;
+
 
 /**
  * Orcak 母命令执行器
@@ -33,16 +38,19 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
     
     private final Orcak plugin;
     private final DatabaseManager databaseManager;
-    
+    private final TempBanManager tempBanManager;
+
+
     // 存储跟随任务：key=管理员UUID, value=任务对象（BukkitTask 或 Folia ScheduledTask）
     private final Map<UUID, Object> followTasks = new HashMap<>();
     
     // 保存插件实例引用（用于静态方法访问）
     private static Orcak pluginInstance;
-    
-    public OrcakCommand(Orcak plugin, DatabaseManager databaseManager) {
+
+    public OrcakCommand(Orcak plugin, DatabaseManager databaseManager, TempBanManager tempBanManager) {
         this.plugin = plugin;
         this.databaseManager = databaseManager;
+        this.tempBanManager = tempBanManager;
         pluginInstance = plugin;  // 保存静态引用
     }
     
@@ -122,11 +130,26 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
             case "fill":
                 handleFill(sender, args);
                 break;
+            case "migrate":
+                handleMigrate(sender, args);
+                break;
+            case "delete":
+                handleDelete(sender, args);
+                break;
             case "gui":
                 handleGui(sender, args);
                 break;
             case "title":
                 handleTitle(sender, args);
+                break;
+            case "unban":
+                handleUnban(sender, args);
+                break;
+            case "adjustban":
+                handleAdjustBan(sender, args);
+                break;
+            case "ground":
+                handleGround(sender, args);
                 break;
             case "help":
             default:
@@ -223,6 +246,7 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/orcak say <玩家> <消息> - 以指定玩家名义发送消息");
         sender.sendMessage("§7/orcak follow <玩家> - 跟随玩家（在头顶3格）");
         sender.sendMessage("§7/orcak gamemode <lock|unlock> <玩家> [模式] - 锁定/解锁游戏模式");
+        sender.sendMessage("§7模式: survival, creative, adventure, spectator");
         sender.sendMessage("§7/orcak list - 列出有IP记录的玩家");
         sender.sendMessage("§7/orcak listall - 列出所有玩家（包含统计记录）");
         sender.sendMessage("§7/orcak info <玩家> - 查询指定玩家的全部信息");
@@ -233,9 +257,13 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/orcak removebanned <索引> - 移除指定位置的违禁物品");
         sender.sendMessage("§7/orcak listbanned - 列出所有违禁物品");
         sender.sendMessage("§7/orcak fill <x1> <y1> <z1> <x2> <y2> <z2> <方块> [模式] [替换方块] - 无限制填充区域");
-        sender.sendMessage("§7模式: survival, creative, adventure, spectator");
         sender.sendMessage("§7/orcak crash <玩家> [模式] - 对恶意玩家执行客户端崩溃反击");
+        sender.sendMessage("§7/orcak unban <玩家> - 解封被投票封禁的玩家");
+        sender.sendMessage("§7/orcak adjustban <玩家> <分钟> - 调整封禁时间（0=解封）");
         sender.sendMessage("§7/orcak title [玩家] - 打开称号设置界面（管理员可为他人设置）");
+        sender.sendMessage("§7/orcak delete <玩家> - 从数据库中删除玩家数据");
+        sender.sendMessage("§7/orcak migrate <sqlite|mysql> - 数据库迁移（SQLite与MySQL互迁）");
+        sender.sendMessage("§7/orcak ground <玩家> - 将玩家强制拉回地面");
         sender.sendMessage("§7/orcak reload - 重载配置文件");
         sender.sendMessage("§6================================");
     }
@@ -959,8 +987,13 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
             subCommands.add("removebanned");
             subCommands.add("listbanned");
             subCommands.add("fill");
+            subCommands.add("migrate");
+            subCommands.add("delete");
             subCommands.add("gui");
+            subCommands.add("unban");
+            subCommands.add("adjustban");
             subCommands.add("title");
+            subCommands.add("ground");
             subCommands.add("help");
             return subCommands.stream()
                     .filter(s -> s.toLowerCase().startsWith(args[0].toLowerCase()))
@@ -995,7 +1028,7 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
                         .collect(Collectors.toList());
             } else if (args[0].equalsIgnoreCase("mute") || args[0].equalsIgnoreCase("unmute") ||
                        args[0].equalsIgnoreCase("say") || args[0].equalsIgnoreCase("follow") ||
-                       args[0].equalsIgnoreCase("info")) {
+                    args[0].equalsIgnoreCase("info") || args[0].equalsIgnoreCase("ground")) {
                 // 补全玩家名称
                 String partialName = args[args.length - 1].toLowerCase();
                 return Bukkit.getOnlinePlayers().stream()
@@ -1036,6 +1069,106 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         }
         
         return new ArrayList<>();
+    }
+
+    /**
+     * 处理数据库迁移命令
+     */
+    private void handleMigrate(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("orcak.admin.migrate")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return;
+        }
+
+        if (args.length < 2) {
+            sender.sendMessage("§c用法: /orcak migrate <sqlite|mysql>");
+            sender.sendMessage("§7将当前数据库数据迁移到目标数据库类型");
+            sender.sendMessage("§7示例: /orcak migrate mysql - 从SQLite迁移到MySQL");
+            sender.sendMessage("§7示例: /orcak migrate sqlite - 从MySQL迁移到SQLite");
+            return;
+        }
+
+        String targetType = args[1].toLowerCase();
+        String currentType = databaseManager.getDatabaseType();
+
+        if (targetType.equals(currentType)) {
+            sender.sendMessage("§c目标数据库类型与当前类型相同，无需迁移！");
+            return;
+        }
+
+        sender.sendMessage("§e正在准备数据库迁移...");
+        sender.sendMessage("§7当前数据库: §f" + currentType);
+        sender.sendMessage("§7目标数据库: §f" + targetType);
+
+        // 创建目标数据库配置
+        java.util.Map<String, Object> dbConfig = new java.util.HashMap<>();
+        if (targetType.equals("mysql")) {
+            org.bukkit.configuration.file.FileConfiguration config = plugin.getConfigManager().getConfig();
+            dbConfig.put("host", config.getString("database.mysql.host", "localhost"));
+            dbConfig.put("port", config.getInt("database.mysql.port", 3306));
+            dbConfig.put("database", config.getString("database.mysql.database", "orcak"));
+            dbConfig.put("username", config.getString("database.mysql.username", "root"));
+            dbConfig.put("password", config.getString("database.mysql.password", ""));
+            dbConfig.put("use-ssl", config.getBoolean("database.mysql.use-ssl", false));
+        }
+
+        // 在异步线程中执行迁移，避免阻塞主线程
+        if (plugin.isFolia()) {
+            Bukkit.getAsyncScheduler().runNow(plugin, (task) -> {
+                performMigration(sender, targetType, dbConfig);
+            });
+        } else {
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                performMigration(sender, targetType, dbConfig);
+            });
+        }
+    }
+
+    private void performMigration(CommandSender sender, String targetType, java.util.Map<String, Object> dbConfig) {
+        try {
+            // 创建目标数据库实例
+            Database targetDatabase = DatabaseFactory.createDatabase(plugin, targetType, dbConfig);
+
+            if (!targetDatabase.isHealthy()) {
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    sender.sendMessage("§c目标数据库连接失败，请检查配置！");
+                });
+                return;
+            }
+
+            // 导出当前数据库数据
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                sender.sendMessage("§e正在导出当前数据库数据...");
+            });
+
+            java.util.List<PlayerStatsData> allData = databaseManager.exportAllPlayerStats();
+
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                sender.sendMessage("§a已导出 §f" + allData.size() + " §a条玩家数据");
+                sender.sendMessage("§e正在导入到目标数据库...");
+            });
+
+            // 导入到目标数据库
+            int imported = targetDatabase.importPlayerStats(allData);
+
+            // 关闭目标数据库
+            targetDatabase.close();
+
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                sender.sendMessage("§a数据库迁移完成！");
+                sender.sendMessage("§a成功迁移 §f" + imported + " §a条玩家数据");
+                sender.sendMessage("§7请修改配置文件中的 database.type 为 §f" + targetType + " §7并重启服务器以使用新数据库");
+            });
+
+            plugin.getLogger().info("数据库迁移完成: " + databaseManager.getDatabaseType() + " -> " + targetType + ", 共迁移 " + imported + " 条数据");
+
+        } catch (Exception e) {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                sender.sendMessage("§c数据库迁移失败: " + e.getMessage());
+            });
+            plugin.getLogger().severe("数据库迁移失败: " + e.getMessage());
+            e.printStackTrace();
+        }
     }
 
     /**
@@ -1486,4 +1619,176 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         FillCommand fillCommand = new FillCommand(plugin);
         fillCommand.onCommand(sender, null, "fill", fillArgs);
     }
+
+    /**
+     * 处理删除玩家数据命令
+     */
+    private void handleDelete(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("orcak.admin.delete")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return;
+        }
+
+        if (args.length < 2) {
+            sender.sendMessage("§c用法: /orcak delete <玩家>");
+            sender.sendMessage("§7从数据库中永久删除指定玩家的所有数据");
+            sender.sendMessage("§c警告: 此操作不可恢复！");
+            return;
+        }
+
+        String playerName = args[1];
+        OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayer(playerName);
+
+        if (!offlinePlayer.hasPlayedBefore()) {
+            sender.sendMessage("§c未找到玩家：" + playerName);
+            return;
+        }
+
+        // 确认删除
+        boolean success = databaseManager.deletePlayerStats(offlinePlayer.getUniqueId());
+
+        if (success) {
+            sender.sendMessage("§a已成功删除玩家 " + playerName + " 的所有数据！");
+            plugin.getLogger().info("[Delete] " + sender.getName() + " 删除了玩家 " + playerName + " 的数据");
+        } else {
+            sender.sendMessage("§c删除失败，请查看控制台日志。");
+        }
+    }
+
+    /**
+     * 处理解封命令
+     */
+    private void handleUnban(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("orcak.admin.unban")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return;
+        }
+
+        if (args.length < 2) {
+            sender.sendMessage("§c用法: /orcak unban <玩家>");
+            return;
+        }
+
+        String playerName = args[1];
+        boolean success = tempBanManager.unbanPlayer(playerName);
+
+        if (success) {
+            sender.sendMessage("§a已成功解封玩家: " + playerName);
+            plugin.getLogger().info("[Unban] " + sender.getName() + " 解封了 " + playerName);
+        } else {
+            sender.sendMessage("§c玩家 " + playerName + " 未被封禁或解封失败。");
+        }
+    }
+
+    /**
+     * 处理调整封禁时间命令
+     */
+    private void handleAdjustBan(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("orcak.admin.adjustban")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return;
+        }
+
+        if (args.length < 3) {
+            sender.sendMessage("§c用法: /orcak adjustban <玩家> <分钟>");
+            sender.sendMessage("§7将封禁时间调整为指定分钟数，0表示解封");
+            return;
+        }
+
+        String playerName = args[1];
+        int minutes;
+        try {
+            minutes = Integer.parseInt(args[2]);
+        } catch (NumberFormatException e) {
+            sender.sendMessage("§c分钟数必须为整数。");
+            return;
+        }
+
+        boolean success = tempBanManager.adjustBanTime(playerName, minutes);
+
+        if (success) {
+            if (minutes <= 0) {
+                sender.sendMessage("§a已解封玩家: " + playerName);
+            } else {
+                sender.sendMessage("§a已将玩家 " + playerName + " 的封禁时间调整为 " + minutes + " 分钟");
+            }
+            plugin.getLogger().info("[AdjustBan] " + sender.getName() + " 调整 " + playerName + " 封禁时间为 " + minutes + " 分钟");
+        } else {
+            sender.sendMessage("§c操作失败，玩家 " + playerName + " 可能未被本插件封禁。");
+        }
+    }
+
+    /**
+     * 处理 ground 子命令 - 将玩家强制拉回地面
+     */
+    private void handleGround(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("orcak.admin")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return;
+        }
+
+        if (args.length < 2) {
+            sender.sendMessage("§c用法: /orcak ground <玩家>");
+            return;
+        }
+
+        String playerName = args[1];
+        Player targetPlayer = Bukkit.getPlayer(playerName);
+
+        if (targetPlayer == null || !targetPlayer.isOnline()) {
+            sender.sendMessage("§c玩家 " + playerName + " 不在线。");
+            return;
+        }
+
+        if (plugin.isFolia()) {
+            // Folia 环境：使用玩家区域调度器执行方块读取
+            targetPlayer.getScheduler().runDelayed(plugin, (task) -> {
+                performGroundTeleport(sender, targetPlayer);
+            }, null, 1L);  // 延迟1 tick执行
+        } else {
+            // 普通 Bukkit 环境：直接执行
+            performGroundTeleport(sender, targetPlayer);
+        }
+    }
+
+    /**
+     * 执行将玩家拉回地面的实际逻辑
+     */
+    private void performGroundTeleport(CommandSender sender, Player targetPlayer) {
+        org.bukkit.Location currentLoc = targetPlayer.getLocation();
+        org.bukkit.World world = currentLoc.getWorld();
+
+        // 从玩家当前Y坐标向下查找最近的地面
+        int groundY = -1;
+        for (int y = (int) currentLoc.getY(); y >= world.getMinHeight(); y--) {
+            org.bukkit.block.Block block = world.getBlockAt((int) currentLoc.getX(), y, (int) currentLoc.getZ());
+            if (block.getType() != org.bukkit.Material.AIR) {
+                // 找到地面方块，玩家应该站在其上方一格
+                groundY = y + 1;
+                break;
+            }
+        }
+
+        if (groundY == -1) {
+            sender.sendMessage("§c未找到地面，无法传送玩家。");
+            return;
+        }
+
+        // 创建目标位置（X和Z不变，Y为地面高度）
+        org.bukkit.Location groundLoc = currentLoc.clone();
+        groundLoc.setY(groundY);
+
+        // 传送玩家
+        if (plugin.isFolia()) {
+            targetPlayer.teleportAsync(groundLoc);
+        } else {
+            targetPlayer.teleport(groundLoc);
+        }
+
+        // sender.sendMessage("§a已将玩家 " + targetPlayer.getName() + " 强制拉回地面！");
+        // targetPlayer.sendMessage("§e管理员已将你强制拉回地面。");
+        plugin.getLogger().info("[Ground] " + sender.getName() + " 将 " + targetPlayer.getName() + " 拉回地面");
+    }
+
+
 }
