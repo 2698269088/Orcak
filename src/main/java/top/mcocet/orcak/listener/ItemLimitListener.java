@@ -13,9 +13,9 @@ import org.bukkit.inventory.ItemStack;
 import top.mcocet.orcak.util.ConfigManager;
 import top.mcocet.orcak.Orcak;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 物品数量限制监听器
@@ -27,7 +27,7 @@ public class ItemLimitListener implements Listener {
     private final ConfigManager configManager;
 
     // 缓存物品数量限制配置
-    private final Map<Material, Integer> itemLimits = new HashMap<>();
+    private final Map<Material, Integer> itemLimits = new ConcurrentHashMap<>();
 
     public ItemLimitListener(Orcak plugin, ConfigManager configManager) {
         this.plugin = plugin;
@@ -42,6 +42,9 @@ public class ItemLimitListener implements Listener {
         itemLimits.clear();
         List<String> limits = configManager.getConfig().getStringList("item-limits.items");
         for (String limit : limits) {
+            if (limit == null || limit.isBlank()) {
+                continue;
+            }
             String[] parts = limit.split(":");
             if (parts.length == 2) {
                 try {

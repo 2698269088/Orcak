@@ -24,8 +24,8 @@ banned-items:
 
 # 物品数量限制设置
 item-limits:
-  # 是否启用物品数量限制
-  enabled: true
+  # 是否启用物品数量限制（默认关闭，避免首次部署直接删除物品）
+  enabled: false
   # 是否通知玩家物品被移除
   notify-player: true
   # 通知消息（%item% 物品名称，%limit% 限制数量）
@@ -38,7 +38,7 @@ item-limits:
     - "DIAMOND:64"
     - "EMERALD:32"
     - "NETHERITE_INGOT:16"
-    -
+
 # 药水效果限制设置
 potion-limit:
   # 是否启用药水效果限制功能
@@ -50,8 +50,7 @@ potion-limit:
   # 完全禁止的药水效果列表（使用Minecraft原版效果名称）
   # 可用效果名称参考：https://hub.spigotmc.org/javadocs/spigot/org/bukkit/potion/PotionEffectType.html
   blocked-effects:
-    - "HEALTH_BOOST"
-    - "ABSORPTION"
+    - "TEST-EFFECT"
   # 管理员是否不受限制
   bypass-for-admins: true
   # 是否记录被拦截的药水效果
@@ -109,13 +108,20 @@ temp-ban-vote:
   # 封禁消息（{reason} 会被替换为封禁理由，{duration} 会被替换为封禁时长）
   ban-message: "&c你已被玩家投票封禁！\n&7理由: &f{reason}\n&7时长: &f{duration}\n&7如有异议请联系管理员"
   # 投票发起消息
-  vote-start-message: "&e玩家 &f{target} &e被发起封禁投票！\n&7理由: &f{reason}\n&7输入 &a/tdban agree &7同意，&c/tdban disagree &7反对"
+  vote-start-message: "&e玩家 &f{target} &e被发起封禁投票！\n&7理由: &f{reason}\n&7投票ID: &f{vote_id}\n&7输入 &a/tdban agree &7同意，&c/tdban disagree &7反对"
   # 投票通过消息
   vote-pass-message: "&c投票通过！玩家 &f{target} &c已被封禁 &f{duration}"
   # 投票未通过消息
   vote-fail-message: "&e投票未通过。同意票数: &f{agree}&e，反对票数: &f{disagree}"
   # 是否记录封禁日志
   log-actions: true
+
+# 飞行命令设置（/fly）
+fly-command:
+  # 是否允许玩家使用 /fly
+  enabled: false
+  # 单次飞行时长（秒），设置为 0 表示不限制时间
+  duration-seconds: 0
 
 # 玩家信息计分板设置
 scoreboard:
@@ -222,8 +228,8 @@ chat-colors:
 
 # 区块实体限制设置
 chunk-entity-limits:
-  # 是否启用区块实体数量限制
-  enabled: true
+  # 是否启用区块实体数量限制（默认关闭，避免首次部署直接删除实体）
+  enabled: false
   # 单个区块最大生物数量（包括动物、怪物等所有LivingEntity）
   max-mobs: 20
   # 单个区块最大实体总数（包括物品、经验球、矿车等所有实体）
@@ -257,8 +263,8 @@ chat-rate-limit:
 
 # 区块凋落物限制设置
 chunk-item-limits:
-  # 是否启用区块凋落物数量限制
-  enabled: true
+  # 是否启用区块凋落物数量限制（默认关闭，避免首次部署直接删除掉落物）
+  enabled: false
   # 单个区块最大凋落物数量（物品实体）
   max-items: 2000
   # 检查间隔（tick），每隔多少tick检查一次区块凋落物数量
@@ -271,7 +277,7 @@ chunk-item-limits:
 # IP限制设置
 ip-limits:
   # 是否启用IP限制功能
-  enabled: true
+  enabled: false
   # 单个IP最大注册玩家数
   max-registrations: 5
   # 单个IP最大同时在线登录数
@@ -338,6 +344,25 @@ command-limit:
   # 是否记录踢出日志
   log-kick: true
 
+# 强制拉回命令设置（/orcak ground）
+ground-command:
+  # 每次拉回玩家后给予的伤害值（点），10.0 即 5 颗心，设置为 0 表示不造成伤害
+  damage: 10.0
+  # 检测玩家是否落地的间隔（tick），20 tick = 1秒
+  check-interval-ticks: 5
+  # 统计拉回次数的时间窗口（秒），在此时间内的拉回次数超过 max-pulls 将触发次数超限处罚
+  pull-window-seconds: 2.0
+  # 时间窗口内允许的最大拉回次数，超过此次数将停止拉回（lock-on-exceed 为 true 时改为锁定位置）
+  max-pulls: 6
+  # 拉回次数超过 max-pulls 时是否锁定玩家位置
+  # true  : 锁定玩家位置 lock-seconds 秒，锁定结束后结算伤害
+  # false : 仅停止拉回并立即结算伤害
+  lock-on-exceed: false
+  # 触发锁定后锁定玩家位置的时长（秒），仅在 lock-on-exceed 为 true 时生效
+  lock-seconds: 1.0
+  # 停止拉回/锁定结束后结算伤害，使玩家只保留的血量（点），1.0 即半颗心，设置为 -1 表示不结算伤害
+  keep-health: 10.0
+
 # 攻击频率限制设置
 attack-rate-limit:
   # 是否启用攻击频率限制功能
@@ -358,7 +383,7 @@ attack-rate-limit:
 # 玩家伤害限制设置
 damage-limit:
   # 是否启用玩家单次伤害限制
-  enabled: true
+  enabled: false
   # 玩家单次造成的最大伤害值（默认100）
   max-damage: 100.0
   # 管理员是否不受限制
@@ -375,7 +400,7 @@ anti-attack:
   # 该功能仅适用于Java版客户端，用途也只是反击攻击者
   # 所以，建议在生产环境中禁用此功能
   enabled: false
-  # 允许使用反击命令的权限节点
+  # 使用反击命令所需的额外权限节点（仍需 orcak.admin）
   permission: "orcak.anti-attack"
   # 崩溃消息（显示给被反击的玩家）
   crash-message: "&c检测到恶意行为，已执行反击！"

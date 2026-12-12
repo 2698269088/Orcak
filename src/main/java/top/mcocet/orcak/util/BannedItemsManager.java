@@ -13,7 +13,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -29,6 +31,11 @@ public class BannedItemsManager {
     private final ReadWriteLock configLock = new ReentrantReadWriteLock();
 
     private static final String FILE_NAME = "banned-items.yml";
+    // 防止损坏或恶意超大 NBT 在主线程/区域线程中反复解析
+    private static final int MAX_BASE64_LENGTH = 512 * 1024;
+
+    // 运行期只读取解析后的快照，避免每次检查物品都反序列化 NBT
+    private volatile List<ItemStack> cachedBannedItems = List.of();
 
     public BannedItemsManager(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -64,8 +71,61 @@ public class BannedItemsManager {
                     config = new YamlConfiguration();
                 }
             }
+
+            rebuildCacheAndCleanup();
         } finally {
             configLock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * 重新解析违禁物品，并将超大数据还原为不带 NBT 的原版物品。
+     * 必须在写锁内调用。
+     */
+    private void rebuildCacheAndCleanup() {
+        List<String> rawItems = config.getStringList("items");
+        List<String> validItems = new ArrayList<>();
+        List<ItemStack> loadedItems = new ArrayList<>();
+        boolean changed = false;
+
+        for (String base64 : rawItems) {
+            if (base64 == null || base64.isBlank()) {
+                changed = true;
+                continue;
+            }
+
+            boolean oversized = base64.length() > MAX_BASE64_LENGTH;
+            ItemStack item = oversized ? base64ToVanillaItem(base64) : base64ToItem(base64);
+            if (item == null || item.getType() == org.bukkit.Material.AIR) {
+                plugin.getLogger().warning("违禁物品配置包含无法解析的物品，已跳过并清理");
+                changed = true;
+                continue;
+            }
+
+            if (oversized) {
+                try {
+                    String sanitized = itemToBase64(item);
+                    validItems.add(sanitized);
+                    loadedItems.add(item);
+                    changed = true;
+                    plugin.getLogger().warning("违禁物品配置中的超大 NBT 已移除，已还原为原版物品: "
+                        + item.getType().name());
+                } catch (RuntimeException e) {
+                    plugin.getLogger().warning("超大违禁物品无法还原为原版物品，已跳过: " + e.getMessage());
+                    changed = true;
+                }
+            } else {
+                validItems.add(base64);
+                loadedItems.add(item);
+            }
+        }
+
+        cachedBannedItems = List.copyOf(loadedItems);
+
+        if (changed) {
+            config.set("items", validItems);
+            saveConfig();
+            plugin.getLogger().warning("已清理违禁物品配置，剩余 " + validItems.size() + " 条");
         }
     }
 
@@ -73,20 +133,11 @@ public class BannedItemsManager {
      * 获取违禁物品列表
      */
     public List<ItemStack> getBannedItems() {
-        configLock.readLock().lock();
-        try {
-            List<String> base64List = config.getStringList("items");
-            List<ItemStack> items = new ArrayList<>();
-            for (String base64 : base64List) {
-                ItemStack item = base64ToItem(base64);
-                if (item != null) {
-                    items.add(item);
-                }
-            }
-            return items;
-        } finally {
-            configLock.readLock().unlock();
+        List<ItemStack> items = new ArrayList<>();
+        for (ItemStack item : cachedBannedItems) {
+            items.add(item.clone());
         }
+        return items;
     }
 
     /**
@@ -98,10 +149,9 @@ public class BannedItemsManager {
             String itemBase64 = itemToBase64(item);
             List<String> items = config.getStringList("items");
 
-            // 检查是否已存在
-            for (String existingBase64 : items) {
-                ItemStack existingItem = base64ToItem(existingBase64);
-                if (existingItem != null && isSimilarItem(item, existingItem)) {
+            // 只与内存快照比较，不在写锁内重复解析 Base64/NBT
+            for (ItemStack existingItem : cachedBannedItems) {
+                if (isSimilarItem(item, existingItem)) {
                     return false;
                 }
             }
@@ -109,6 +159,7 @@ public class BannedItemsManager {
             items.add(itemBase64);
             config.set("items", items);
             saveConfig();
+            rebuildCacheAndCleanup();
             return true;
         } finally {
             configLock.writeLock().unlock();
@@ -125,10 +176,13 @@ public class BannedItemsManager {
             if (index < 0 || index >= items.size()) {
                 return null;
             }
-            String removedBase64 = items.remove(index);
+            ItemStack removedItem = index < cachedBannedItems.size()
+                ? cachedBannedItems.get(index).clone() : null;
+            items.remove(index);
             config.set("items", items);
             saveConfig();
-            return base64ToItem(removedBase64);
+            rebuildCacheAndCleanup();
+            return removedItem;
         } finally {
             configLock.writeLock().unlock();
         }
@@ -138,50 +192,32 @@ public class BannedItemsManager {
      * 检查物品是否为违禁物品
      */
     public boolean isBannedItem(ItemStack item) {
-        configLock.readLock().lock();
-        try {
-            if (item == null || item.getType() == org.bukkit.Material.AIR) {
-                return false;
-            }
-            List<String> bannedItems = config.getStringList("items");
-            for (String bannedBase64 : bannedItems) {
-                ItemStack bannedItem = base64ToItem(bannedBase64);
-                if (bannedItem != null && isSimilarItem(item, bannedItem)) {
-                    return true;
-                }
-            }
+        if (item == null || item.getType() == org.bukkit.Material.AIR) {
             return false;
-        } finally {
-            configLock.readLock().unlock();
         }
+        for (ItemStack bannedItem : cachedBannedItems) {
+            if (isSimilarItem(item, bannedItem)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
      * 获取违禁物品数量
      */
     public int getBannedItemCount() {
-        configLock.readLock().lock();
-        try {
-            return config.getStringList("items").size();
-        } finally {
-            configLock.readLock().unlock();
-        }
+        return cachedBannedItems.size();
     }
 
     /**
      * 获取指定索引的违禁物品
      */
     public ItemStack getBannedItem(int index) {
-        configLock.readLock().lock();
-        try {
-            List<String> items = config.getStringList("items");
-            if (index < 0 || index >= items.size()) {
-                return null;
-            }
-            return base64ToItem(items.get(index));
-        } finally {
-            configLock.readLock().unlock();
+        if (index < 0 || index >= cachedBannedItems.size()) {
+            return null;
         }
+        return cachedBannedItems.get(index).clone();
     }
 
     /**
@@ -224,14 +260,54 @@ public class BannedItemsManager {
      * 从Base64字符串还原物品
      */
     public static ItemStack base64ToItem(String base64) {
-        try {
-            ByteArrayInputStream inputStream = new ByteArrayInputStream(Base64Coder.decodeLines(base64));
-            BukkitObjectInputStream dataInput = new BukkitObjectInputStream(inputStream);
-            ItemStack item = (ItemStack) dataInput.readObject();
-            dataInput.close();
-            return item;
+        if (base64 == null || base64.isBlank() || base64.length() > MAX_BASE64_LENGTH) {
+            return null;
+        }
+        return readItem(base64, false);
+    }
+
+    /**
+     * 只保留物品类型和数量，丢弃可能超大的 NBT/ItemMeta。
+     */
+    private static ItemStack base64ToVanillaItem(String base64) {
+        if (base64 == null || base64.isBlank()) {
+            return null;
+        }
+        return readItem(base64, true);
+    }
+
+    private static ItemStack readItem(String base64, boolean stripMeta) {
+        try (ByteArrayInputStream inputStream = new ByteArrayInputStream(
+                Base64Coder.decodeLines(base64));
+             BukkitObjectInputStream dataInput = stripMeta
+                 ? new SanitizingObjectInputStream(inputStream)
+                 : new BukkitObjectInputStream(inputStream)) {
+            Object object = dataInput.readObject();
+            return object instanceof ItemStack ? (ItemStack) object : null;
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /**
+     * 在反序列化 ItemStack 前移除 meta，避免 TagParser 继续解析超大 NBT。
+     */
+    private static final class SanitizingObjectInputStream extends BukkitObjectInputStream {
+        private SanitizingObjectInputStream(ByteArrayInputStream input) throws IOException {
+            super(input);
+        }
+
+        @Override
+        protected Object resolveObject(Object object) throws IOException {
+            if (object instanceof Map<?, ?> map && map.containsKey("type") && map.containsKey("meta")) {
+                Map<Object, Object> sanitized = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    sanitized.put(entry.getKey(), entry.getValue());
+                }
+                sanitized.remove("meta");
+                return super.resolveObject(sanitized);
+            }
+            return super.resolveObject(object);
         }
     }
 

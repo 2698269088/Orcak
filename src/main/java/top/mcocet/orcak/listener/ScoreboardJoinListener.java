@@ -27,14 +27,26 @@ public class ScoreboardJoinListener implements Listener {
         if (manager.isEnabled() && plugin.getConfigManager().getConfig().getBoolean("scoreboard.default-show", true)) {
             // 延迟一点再显示，确保玩家完全加入
             if (plugin.isFolia()) {
-                org.bukkit.Bukkit.getGlobalRegionScheduler().execute(plugin, () -> {
-                    manager.enableForPlayer(event.getPlayer());
-                });
+                event.getPlayer().getScheduler().runDelayed(plugin, task -> {
+                    if (event.getPlayer().isOnline()) {
+                        manager.enableForPlayer(event.getPlayer());
+                    }
+                }, null, 5L);
             } else {
                 org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                    manager.enableForPlayer(event.getPlayer());
+                    if (event.getPlayer().isOnline()) {
+                        manager.enableForPlayer(event.getPlayer());
+                    }
                 }, 5L);
             }
+        }
+    }
+
+    @EventHandler
+    public void onPlayerQuit(org.bukkit.event.player.PlayerQuitEvent event) {
+        ScoreboardManager manager = plugin.getScoreboardManager();
+        if (manager != null) {
+            manager.disableForPlayer(event.getPlayer());
         }
     }
 }

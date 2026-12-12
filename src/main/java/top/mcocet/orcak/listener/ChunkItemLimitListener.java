@@ -32,14 +32,23 @@ public class ChunkItemLimitListener implements Listener {
     // 记录每个区块的凋落物生成时间，用于删除最旧的凋落物
     private final Map<String, List<ItemSpawnRecord>> chunkItemRecords = new ConcurrentHashMap<>();
     
-    // 标记定时任务是否已经启动
-    private static final AtomicBoolean taskStarted = new AtomicBoolean(false);
+    // 标记当前监听器实例的定时任务是否已经启动
+    private final AtomicBoolean taskStarted = new AtomicBoolean(false);
     
     public ChunkItemLimitListener(Orcak plugin, ConfigManager configManager) {
         this.plugin = plugin;
         this.configManager = configManager;
-        
-        // 不在构造函数中启动任务，等待世界加载完成
+        ensureTaskStarted();
+    }
+
+    private void ensureTaskStarted() {
+        if (taskStarted.compareAndSet(false, true)) {
+            if (plugin.isFolia()) {
+                org.bukkit.Bukkit.getGlobalRegionScheduler().runDelayed(plugin, scheduledTask -> startCheckTask(), 10L);
+            } else {
+                org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, this::startCheckTask, 10L);
+            }
+        }
     }
     
     /**
@@ -106,16 +115,7 @@ public class ChunkItemLimitListener implements Listener {
      */
     @EventHandler
     public void onWorldLoad(WorldLoadEvent event) {
-        // 只在第一个世界加载时启动任务，避免重复启动
-        if (taskStarted.compareAndSet(false, true)) {
-            if (plugin.isFolia()) {
-                // Folia 环境：使用全局区域调度器延迟10tick
-                org.bukkit.Bukkit.getGlobalRegionScheduler().runDelayed(plugin, scheduledTask -> startCheckTask(), 10L);
-            } else {
-                // 延迟10tick启动，确保世界完全加载
-                org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, this::startCheckTask, 10L);
-            }
-        }
+        ensureTaskStarted();
     }
     
     /**

@@ -19,7 +19,8 @@ import java.util.stream.Collectors;
  * /tdban <玩家名> [理由] - 发起封禁投票
  * /tdban agree - 同意封禁
  * /tdban disagree - 反对封禁
- * /tdban vote <agree|disagree> - 快捷投票（用于点击消息）
+ * /tdban vote <投票ID> <agree|disagree> - 对指定投票投票
+ * /tdban agree|disagree - 仅有一场投票时的快捷方式
  */
 public class TempBanCommand implements CommandExecutor, TabCompleter {
 
@@ -62,18 +63,19 @@ public class TempBanCommand implements CommandExecutor, TabCompleter {
                 handleDisagree(player);
                 break;
             case "vote":
-                // 快捷投票命令 /tdban vote <agree|disagree>
-                if (args.length >= 2) {
+                if (args.length >= 3) {
+                    handleVote(player, args[1], args[2]);
+                } else if (args.length == 2) {
                     String voteChoice = args[1].toLowerCase();
                     if (voteChoice.equals("agree") || voteChoice.equals("a")) {
                         handleAgree(player);
                     } else if (voteChoice.equals("disagree") || voteChoice.equals("d")) {
                         handleDisagree(player);
                     } else {
-                        player.sendMessage("§c用法: /tdban vote <agree|disagree>");
+                        player.sendMessage("§c用法: /tdban vote <投票ID> <agree|disagree>");
                     }
                 } else {
-                    player.sendMessage("§c用法: /tdban vote <agree|disagree>");
+                    player.sendMessage("§c用法: /tdban vote <投票ID> <agree|disagree>");
                 }
                 break;
             case "help":
@@ -138,6 +140,19 @@ public class TempBanCommand implements CommandExecutor, TabCompleter {
         player.sendMessage(result.replace('&', '§'));
     }
 
+    private void handleVote(Player player, String voteId, String choice) {
+        String normalized = choice.toLowerCase();
+        if (!normalized.equals("agree") && !normalized.equals("a")
+            && !normalized.equals("disagree") && !normalized.equals("d")) {
+            player.sendMessage("§c用法: /tdban vote <投票ID> <agree|disagree>");
+            return;
+        }
+
+        boolean agree = normalized.equals("agree") || normalized.equals("a");
+        String result = tempBanManager.castVote(player, voteId, agree);
+        player.sendMessage(result.replace('&', '§'));
+    }
+
     /**
      * 发送帮助信息
      */
@@ -146,7 +161,8 @@ public class TempBanCommand implements CommandExecutor, TabCompleter {
         player.sendMessage("§7/tdban <玩家名> [理由] - 发起封禁投票");
         player.sendMessage("§7/tdban agree - 同意当前投票");
         player.sendMessage("§7/tdban disagree - 反对当前投票");
-        player.sendMessage("§7/tdban vote <agree|disagree> - 快捷投票");
+        player.sendMessage("§7/tdban vote <投票ID> <agree|disagree> - 对指定投票投票");
+        player.sendMessage("§7/tdban agree|disagree - 仅有一场投票时的快捷方式");
         player.sendMessage("§7/tdban help - 显示此帮助");
         player.sendMessage("§6================================");
         player.sendMessage("§7说明: 当同意票数达到在线玩家的50%且不少于3人时，目标玩家将被临时封禁。");
@@ -184,11 +200,23 @@ public class TempBanCommand implements CommandExecutor, TabCompleter {
         }
 
         if (args.length == 2 && args[0].equalsIgnoreCase("vote")) {
-            // /tdban vote <agree|disagree>
             List<String> suggestions = new ArrayList<>();
             suggestions.add("agree");
             suggestions.add("disagree");
+            tempBanManager.getActiveVotes().values().stream()
+                .map(TempBanManager.VoteSession::getVoteId)
+                .forEach(suggestions::add);
             String partial = args[1].toLowerCase();
+            return suggestions.stream()
+                .filter(s -> s.toLowerCase().startsWith(partial))
+                .collect(Collectors.toList());
+        }
+
+        if (args.length == 3 && args[0].equalsIgnoreCase("vote")) {
+            List<String> suggestions = new ArrayList<>();
+            suggestions.add("agree");
+            suggestions.add("disagree");
+            String partial = args[2].toLowerCase();
             return suggestions.stream()
                 .filter(s -> s.toLowerCase().startsWith(partial))
                 .collect(Collectors.toList());

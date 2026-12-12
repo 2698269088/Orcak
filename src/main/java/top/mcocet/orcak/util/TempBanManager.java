@@ -211,9 +211,12 @@ public class TempBanManager {
             }
         }
 
-        // 创建投票会话
-        VoteSession session = new VoteSession(initiatorUUID, targetUUID, target.getName(), reason);
-        activeVotes.put(targetUUID, session);
+        // 创建投票会话，使用唯一 ID 防止多场投票互相串票
+        String voteId = generateVoteId();
+        VoteSession session = new VoteSession(voteId, initiatorUUID, targetUUID, target.getName(), reason);
+        if (activeVotes.putIfAbsent(targetUUID, session) != null) {
+            return "§c玩家 " + target.getName() + " 已经有一个进行中的投票了。";
+        }
 
         // 记录发起者冷却
         playerCooldowns.put(initiatorUUID, now);
@@ -226,12 +229,13 @@ public class TempBanManager {
             String startMessage = config.getString("temp-ban-vote.vote-start-message",
                 "&e玩家 &f{target} &e被发起封禁投票！\n&7理由: &f{reason}")
                 .replace("{target}", targetName)
-                .replace("{reason}", displayReason);
+                .replace("{reason}", displayReason)
+                .replace("{vote_id}", voteId);
             Bukkit.broadcastMessage(startMessage.replace('&', '§'));
 
-            // 然后给每个在线玩家发送可点击的投票按钮
-            String agreeCmd = "/tdban agree";
-            String disagreeCmd = "/tdban disagree";
+            // 然后给每个在线玩家发送携带投票 ID 的可点击按钮
+            String agreeCmd = "/tdban vote " + voteId + " agree";
+            String disagreeCmd = "/tdban vote " + voteId + " disagree";
 
             for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
                 // 跳过发起者和目标玩家
@@ -240,15 +244,15 @@ public class TempBanManager {
                     continue;
                 }
 
-                // 发送可点击的投票消息
-                ClickableMessage.sendVoteMessage(
+                // 发送可点击的投票消息（切换到接收玩家线程）
+                runForPlayer(onlinePlayer, () -> ClickableMessage.sendVoteMessage(
                     onlinePlayer,
                     "&7请点击下方按钮投票：",
                     agreeCmd,
                     disagreeCmd,
                     "&a点击同意封禁 " + targetName,
                     "&c点击反对封禁 " + targetName
-                );
+                ));
             }
         }
 
@@ -261,63 +265,78 @@ public class TempBanManager {
     }
 
     /**
-     * 玩家投票
-     *
-     * @param voter 投票玩家
-     * @param agree 是否同意
-     * @return 投票结果消息
+     * 兼容旧命令：仅在当前只有一场投票时使用。
      */
     public String castVote(Player voter, boolean agree) {
         FileConfiguration config = plugin.getConfig();
+        if (!config.getBoolean("temp-ban-vote.enabled", true)) {
+            return "§c临时封禁投票功能未启用。";
+        }
+        if (activeVotes.isEmpty()) {
+            return "§c当前没有进行中的投票。";
+        }
+        if (activeVotes.size() > 1) {
+            return "§c当前有多场投票，请使用 /tdban vote <投票ID> <agree|disagree>。";
+        }
 
-        // 检查功能是否启用
+        VoteSession session = activeVotes.values().iterator().next();
+        return castVote(voter, session.getVoteId(), agree);
+    }
+
+    /**
+     * 玩家对指定 ID 的投票进行投票。
+     *
+     * @param voter 投票玩家
+     * @param voteId 投票唯一 ID
+     * @param agree 是否同意
+     * @return 投票结果消息
+     */
+    public String castVote(Player voter, String voteId, boolean agree) {
+        FileConfiguration config = plugin.getConfig();
         if (!config.getBoolean("temp-ban-vote.enabled", true)) {
             return "§c临时封禁投票功能未启用。";
         }
 
-        // 检查是否有活跃投票
-        if (activeVotes.isEmpty()) {
-            return "§c当前没有进行中的投票。";
+        Map.Entry<UUID, VoteSession> entry = findVoteById(voteId);
+        if (entry == null) {
+            return "§c未找到该投票，可能已经结束。";
         }
 
-        // 找到最近的投票
-        VoteSession session = null;
-        UUID targetUUID = null;
-
-        // 优先找目标在线的投票
-        for (Map.Entry<UUID, VoteSession> entry : activeVotes.entrySet()) {
-            Player target = Bukkit.getPlayer(entry.getKey());
-            if (target != null && target.isOnline()) {
-                session = entry.getValue();
-                targetUUID = entry.getKey();
-                break;
+        UUID targetUUID = entry.getKey();
+        VoteSession session = entry.getValue();
+        synchronized (session) {
+            if (session.hasVoted(voter.getUniqueId())) {
+                return "§c你已经投过票了。";
             }
+            if (voter.getUniqueId().equals(targetUUID)) {
+                return "§c你不能参与针对自己的投票。";
+            }
+
+            session.addVote(voter.getUniqueId(), agree);
+            checkVoteResult(targetUUID, session);
         }
-
-        // 如果没有在线目标的投票，取第一个
-        if (session == null) {
-            Map.Entry<UUID, VoteSession> first = activeVotes.entrySet().iterator().next();
-            session = first.getValue();
-            targetUUID = first.getKey();
-        }
-
-        // 检查是否已经投过票
-        if (session.hasVoted(voter.getUniqueId())) {
-            return "§c你已经投过票了。";
-        }
-
-        // 不能给针对自己的投票投票
-        if (voter.getUniqueId().equals(targetUUID)) {
-            return "§c你不能参与针对自己的投票。";
-        }
-
-        // 记录投票
-        session.addVote(voter.getUniqueId(), agree);
-
-        // 检查是否达到通过条件
-        checkVoteResult(targetUUID, session);
 
         return agree ? "§a你已同意封禁。" : "§c你已反对封禁。";
+    }
+
+    private Map.Entry<UUID, VoteSession> findVoteById(String voteId) {
+        if (voteId == null || voteId.isBlank()) {
+            return null;
+        }
+        for (Map.Entry<UUID, VoteSession> entry : activeVotes.entrySet()) {
+            if (entry.getValue().getVoteId().equalsIgnoreCase(voteId)) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    private String generateVoteId() {
+        String voteId;
+        do {
+            voteId = UUID.randomUUID().toString().substring(0, 8);
+        } while (findVoteById(voteId) != null);
+        return voteId;
     }
 
     /**
@@ -416,11 +435,25 @@ public class TempBanManager {
         Date banExpireDate = new Date(banEndTime);
         banList.addBan(playerName, banMessage, banExpireDate, "TempBanVote");
 
-        // 如果玩家在线，踢出玩家
+        // 如果玩家在线，切换到目标玩家所属线程后踢出
         Player target = Bukkit.getPlayer(playerUUID);
         if (target != null && target.isOnline()) {
-            target.kickPlayer(banMessage.replace('&', '§'));
+            String kickMessage = banMessage.replace('&', '§');
+            runForPlayer(target, () -> target.kickPlayer(kickMessage));
         }
+    }
+
+    private void runForPlayer(Player player, Runnable action) {
+        if (!isFolia()) {
+            if (Bukkit.isPrimaryThread()) {
+                action.run();
+            } else {
+                Bukkit.getScheduler().runTask(plugin, action);
+            }
+            return;
+        }
+
+        player.getScheduler().run(plugin, task -> action.run(), null);
     }
 
     /**
@@ -576,15 +609,17 @@ public class TempBanManager {
      * 投票会话类
      */
     public static class VoteSession {
+        private final String voteId;
         private final UUID initiatorUUID;
         private final UUID targetUUID;
         private final String targetName;
         private final String reason;
         private final long startTime;
-        private final Set<UUID> agreeVotes = new HashSet<>();
-        private final Set<UUID> disagreeVotes = new HashSet<>();
+        private final Set<UUID> agreeVotes = ConcurrentHashMap.<UUID>newKeySet();
+        private final Set<UUID> disagreeVotes = ConcurrentHashMap.<UUID>newKeySet();
 
-        public VoteSession(UUID initiatorUUID, UUID targetUUID, String targetName, String reason) {
+        public VoteSession(String voteId, UUID initiatorUUID, UUID targetUUID, String targetName, String reason) {
+            this.voteId = voteId;
             this.initiatorUUID = initiatorUUID;
             this.targetUUID = targetUUID;
             this.targetName = targetName;
@@ -612,6 +647,10 @@ public class TempBanManager {
 
         public int getDisagreeCount() {
             return disagreeVotes.size();
+        }
+
+        public String getVoteId() {
+            return voteId;
         }
 
         public long getStartTime() {

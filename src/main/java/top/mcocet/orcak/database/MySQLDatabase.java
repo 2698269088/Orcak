@@ -39,6 +39,8 @@ public class MySQLDatabase implements Database {
         } catch (Exception e) {
             plugin.getLogger().severe("MySQL数据库初始化失败: " + e.getMessage());
             e.printStackTrace();
+            close();
+            throw new DatabaseAccessException("MySQL数据库初始化失败", e);
         }
     }
 
@@ -84,9 +86,33 @@ public class MySQLDatabase implements Database {
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             """;
 
-        try (Statement stmt = connection.createStatement()) {
+        try (Statement stmt = requireConnection().createStatement()) {
             stmt.execute(createStatsTable);
             stmt.execute(createIpTable);
+        }
+        migrateColumns();
+    }
+
+    private void migrateColumns() {
+        String[] columns = {
+            "ALTER TABLE player_stats ADD COLUMN name_color VARCHAR(10) DEFAULT '&f';",
+            "ALTER TABLE player_stats ADD COLUMN message_color VARCHAR(10) DEFAULT '&7';",
+            "ALTER TABLE player_stats ADD COLUMN is_muted TINYINT DEFAULT 0;",
+            "ALTER TABLE player_stats ADD COLUMN is_pos_locked TINYINT DEFAULT 0;",
+            "ALTER TABLE player_stats ADD COLUMN locked_world VARCHAR(100) DEFAULT '';",
+            "ALTER TABLE player_stats ADD COLUMN locked_x DOUBLE DEFAULT 0.0;",
+            "ALTER TABLE player_stats ADD COLUMN locked_y DOUBLE DEFAULT 0.0;",
+            "ALTER TABLE player_stats ADD COLUMN locked_z DOUBLE DEFAULT 0.0;",
+            "ALTER TABLE player_stats ADD COLUMN title VARCHAR(100) DEFAULT '';",
+            "ALTER TABLE player_stats ADD COLUMN title_locked TINYINT DEFAULT 0;"
+        };
+
+        for (String sql : columns) {
+            try (Statement stmt = requireConnection().createStatement()) {
+                stmt.execute(sql);
+            } catch (SQLException e) {
+                // 列已存在时忽略，保证旧库可以幂等升级
+            }
         }
     }
 
@@ -102,6 +128,14 @@ public class MySQLDatabase implements Database {
             plugin.getLogger().severe("获取MySQL连接失败: " + e.getMessage());
             return null;
         }
+    }
+
+    private Connection requireConnection() {
+        Connection current = getConnection();
+        if (current == null) {
+            throw new DatabaseAccessException("MySQL 数据库连接不可用");
+        }
+        return current;
     }
 
     @Override
@@ -153,7 +187,7 @@ public class MySQLDatabase implements Database {
                 title_locked = VALUES(title_locked);
             """;
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, stats.getPlayerId().toString());
             pstmt.setString(2, stats.getPlayerName());
             pstmt.setLong(3, stats.getPlayTime());
@@ -173,6 +207,7 @@ public class MySQLDatabase implements Database {
             pstmt.executeUpdate();
         } catch (SQLException e) {
             plugin.getLogger().severe("保存玩家数据失败: " + stats.getPlayerName() + " - " + e.getMessage());
+            throw new DatabaseAccessException("保存玩家数据失败: " + stats.getPlayerName(), e);
         }
     }
 
@@ -180,7 +215,7 @@ public class MySQLDatabase implements Database {
     public PlayerStatsData loadPlayerStats(UUID playerId, String playerName) {
         String sql = "SELECT * FROM player_stats WHERE player_uuid = ?;";
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerId.toString());
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -189,9 +224,15 @@ public class MySQLDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("加载玩家数据失败: " + playerName + " - " + e.getMessage());
+            throw new DatabaseAccessException("加载玩家数据失败: " + playerName, e);
         }
 
-        return new PlayerStatsData(playerId, playerName);
+        return null;
+    }
+
+    private PlayerStatsData loadOrCreatePlayerStats(UUID playerId, String playerName) {
+        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        return stats != null ? stats : new PlayerStatsData(playerId, playerName);
     }
 
     private PlayerStatsData extractPlayerStats(ResultSet rs, UUID playerId, String playerName) throws SQLException {
@@ -215,7 +256,7 @@ public class MySQLDatabase implements Database {
 
     @Override
     public boolean updatePlayerStat(UUID playerId, String playerName, String field, long value) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         switch (field.toLowerCase()) {
             case "playtime": case "time": stats.setPlayTime(value); break;
             case "kills": case "kill": stats.setKills((int) value); break;
@@ -228,7 +269,7 @@ public class MySQLDatabase implements Database {
 
     @Override
     public boolean setPlayerChatColor(UUID playerId, String playerName, String nameColor, String messageColor) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         if (nameColor != null) stats.setNameColor(nameColor);
         if (messageColor != null) stats.setMessageColor(messageColor);
         savePlayerStats(stats);
@@ -237,7 +278,7 @@ public class MySQLDatabase implements Database {
 
     @Override
     public boolean mutePlayer(UUID playerId, String playerName) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setMuted(true);
         savePlayerStats(stats);
         return true;
@@ -245,7 +286,7 @@ public class MySQLDatabase implements Database {
 
     @Override
     public boolean unmutePlayer(UUID playerId, String playerName) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setMuted(false);
         savePlayerStats(stats);
         return true;
@@ -254,7 +295,7 @@ public class MySQLDatabase implements Database {
     @Override
     public boolean isPlayerMuted(UUID playerId) {
         String sql = "SELECT is_muted FROM player_stats WHERE player_uuid = ?;";
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerId.toString());
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -263,13 +304,14 @@ public class MySQLDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("查询禁言状态失败: " + e.getMessage());
+            throw new DatabaseAccessException("查询禁言状态失败", e);
         }
         return false;
     }
 
     @Override
     public boolean setPlayerTitle(UUID playerId, String playerName, String title) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setTitle(title);
         savePlayerStats(stats);
         return true;
@@ -277,7 +319,7 @@ public class MySQLDatabase implements Database {
 
     @Override
     public boolean lockPlayerTitle(UUID playerId, String playerName) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setTitleLocked(true);
         savePlayerStats(stats);
         return true;
@@ -285,7 +327,7 @@ public class MySQLDatabase implements Database {
 
     @Override
     public boolean unlockPlayerTitle(UUID playerId, String playerName) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setTitleLocked(false);
         savePlayerStats(stats);
         return true;
@@ -294,7 +336,7 @@ public class MySQLDatabase implements Database {
     @Override
     public boolean isPlayerTitleLocked(UUID playerId) {
         String sql = "SELECT title_locked FROM player_stats WHERE player_uuid = ?;";
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerId.toString());
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -303,6 +345,7 @@ public class MySQLDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("查询称号锁定状态失败: " + e.getMessage());
+            throw new DatabaseAccessException("查询称号锁定状态失败", e);
         }
         return false;
     }
@@ -310,7 +353,7 @@ public class MySQLDatabase implements Database {
     @Override
     public String getPlayerTitle(UUID playerId) {
         String sql = "SELECT title FROM player_stats WHERE player_uuid = ?;";
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerId.toString());
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -319,6 +362,7 @@ public class MySQLDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("查询称号失败: " + e.getMessage());
+            throw new DatabaseAccessException("查询称号失败", e);
         }
         return "";
     }
@@ -328,7 +372,7 @@ public class MySQLDatabase implements Database {
         List<Map<String, Object>> players = new ArrayList<>();
         String sql = "SELECT player_uuid, player_name, ip_address, first_ip, first_login_time, last_login_time, login_count FROM player_ips ORDER BY first_login_time DESC;";
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql);
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql);
              ResultSet rs = pstmt.executeQuery()) {
             while (rs.next()) {
                 Map<String, Object> player = new HashMap<>();
@@ -350,7 +394,7 @@ public class MySQLDatabase implements Database {
     @Override
     public Map<String, Object> getPlayerIpInfo(String playerName) {
         String sql = "SELECT * FROM player_ips WHERE player_name = ?;";
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerName);
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -383,7 +427,7 @@ public class MySQLDatabase implements Database {
             ORDER BY s.created_at DESC;
             """;
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql);
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql);
              ResultSet rs = pstmt.executeQuery()) {
             while (rs.next()) {
                 Map<String, Object> player = new HashMap<>();
@@ -414,7 +458,7 @@ public class MySQLDatabase implements Database {
         List<PlayerStatsData> list = new ArrayList<>();
         String sql = "SELECT * FROM player_stats;";
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql);
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql);
              ResultSet rs = pstmt.executeQuery()) {
             while (rs.next()) {
                 UUID uuid = UUID.fromString(rs.getString("player_uuid"));
@@ -424,6 +468,7 @@ public class MySQLDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("导出玩家数据失败: " + e.getMessage());
+            throw new DatabaseAccessException("导出玩家数据失败", e);
         }
         return list;
     }
@@ -432,8 +477,12 @@ public class MySQLDatabase implements Database {
     public int importPlayerStats(List<PlayerStatsData> statsList) {
         int count = 0;
         for (PlayerStatsData stats : statsList) {
-            savePlayerStats(stats);
-            count++;
+            try {
+                savePlayerStats(stats);
+                count++;
+            } catch (DatabaseAccessException e) {
+                plugin.getLogger().severe("导入玩家数据失败: " + stats.getPlayerName() + " - " + e.getMessage());
+            }
         }
         return count;
     }
@@ -444,11 +493,11 @@ public class MySQLDatabase implements Database {
         String deleteIps = "DELETE FROM player_ips WHERE player_uuid = ?;";
 
         try {
-            try (PreparedStatement pstmt = connection.prepareStatement(deleteStats)) {
+            try (PreparedStatement pstmt = requireConnection().prepareStatement(deleteStats)) {
                 pstmt.setString(1, playerId.toString());
                 pstmt.executeUpdate();
             }
-            try (PreparedStatement pstmt = connection.prepareStatement(deleteIps)) {
+            try (PreparedStatement pstmt = requireConnection().prepareStatement(deleteIps)) {
                 pstmt.setString(1, playerId.toString());
                 pstmt.executeUpdate();
             }

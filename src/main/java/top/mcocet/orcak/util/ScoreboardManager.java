@@ -15,7 +15,8 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.text.SimpleDateFormat;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -32,8 +33,8 @@ public class ScoreboardManager {
     private final Map<UUID, Sidebar> playerSidebars = new ConcurrentHashMap<>();
 
     // 更新任务
-    private Object updateTask;
-    private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss");
+    private volatile Object updateTask;
+    private final DateTimeFormatter timeFormat = DateTimeFormatter.ofPattern("HH:mm:ss");
 
     public ScoreboardManager(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -133,21 +134,22 @@ public class ScoreboardManager {
         // 为当前在线玩家启用计分板
         if (config.getBoolean("scoreboard.default-show", true)) {
             for (Player player : Bukkit.getOnlinePlayers()) {
-                enableForPlayer(player);
+                runOnPlayer(player, () -> enableForPlayer(player));
             }
         }
 
         if (isFolia()) {
+            // 全局任务只负责派发；玩家数据必须在其所属区域线程读取
             updateTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(
                 plugin,
-                (task) -> updateAllSidebars(),
+                (task) -> scheduleAllSidebarUpdates(),
                 updateInterval,
                 updateInterval
             );
         } else {
             updateTask = Bukkit.getScheduler().runTaskTimer(
                 plugin,
-                this::updateAllSidebars,
+                this::scheduleAllSidebarUpdates,
                 updateInterval,
                 updateInterval
             );
@@ -155,16 +157,38 @@ public class ScoreboardManager {
     }
 
     /**
-     * 更新所有玩家的计分板
+     * 更新所有玩家的计分板。
      */
     public void updateAllSidebars() {
+        scheduleAllSidebarUpdates();
+    }
+
+    private void scheduleAllSidebarUpdates() {
         if (!isEnabled()) return;
 
         for (Player player : Bukkit.getOnlinePlayers()) {
-            if (playerSidebars.containsKey(player.getUniqueId())) {
-                updatePlayerSidebar(player);
+            if (!playerSidebars.containsKey(player.getUniqueId())) {
+                continue;
             }
+            runOnPlayer(player, () -> {
+                if (player.isOnline() && playerSidebars.containsKey(player.getUniqueId())) {
+                    updatePlayerSidebar(player);
+                }
+            });
         }
+    }
+
+    private void runOnPlayer(Player player, Runnable action) {
+        if (!isFolia()) {
+            if (Bukkit.isPrimaryThread()) {
+                action.run();
+            } else {
+                Bukkit.getScheduler().runTask(plugin, action);
+            }
+            return;
+        }
+
+        player.getScheduler().run(plugin, task -> action.run(), null);
     }
 
     /**
@@ -258,7 +282,7 @@ public class ScoreboardManager {
                 World world = player.getWorld();
                 return formatLine("世界", world != null ? world.getName() : "未知", NamedTextColor.LIGHT_PURPLE);
             case "time":
-                return formatLine("时间", timeFormat.format(new Date()), NamedTextColor.YELLOW);
+                return formatLine("时间", timeFormat.format(LocalTime.now()), NamedTextColor.YELLOW);
             case "server_tps":
                 double tps = getTPS();
                 NamedTextColor tpsColor = tps >= 18.0 ? NamedTextColor.GREEN : (tps >= 15.0 ? NamedTextColor.YELLOW : NamedTextColor.RED);
@@ -386,6 +410,29 @@ public class ScoreboardManager {
             return true;
         } catch (ClassNotFoundException e) {
             return false;
+        }
+    }
+
+    /**
+     * 配置重载后重新应用开关和更新间隔。
+     */
+    public void reload() {
+        if (updateTask != null) {
+            if (updateTask instanceof org.bukkit.scheduler.BukkitTask) {
+                ((org.bukkit.scheduler.BukkitTask) updateTask).cancel();
+            } else if (updateTask instanceof io.papermc.paper.threadedregions.scheduler.ScheduledTask) {
+                ((io.papermc.paper.threadedregions.scheduler.ScheduledTask) updateTask).cancel();
+            }
+            updateTask = null;
+        }
+
+        // 先完整撤下旧 Sidebar，再按新配置重建，避免旧行或旧开关残留
+        for (Player player : new ArrayList<>(Bukkit.getOnlinePlayers())) {
+            runOnPlayer(player, () -> disableForPlayer(player));
+        }
+
+        if (isEnabled()) {
+            startUpdater();
         }
     }
 

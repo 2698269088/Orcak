@@ -25,6 +25,14 @@ public class GuiListener implements Listener {
             return;
         }
 
+        // 只有顶部菜单槽位可以触发菜单动作，玩家背包点击只取消、不分发
+        if (event.getClickedInventory() == null
+            || !event.getClickedInventory().equals(event.getInventory())
+            || event.getRawSlot() < 0
+            || event.getRawSlot() >= event.getInventory().getSize()) {
+            return;
+        }
+
         SimpleMenu menu = (SimpleMenu) holder;
         menu.handleClick(event);
     }

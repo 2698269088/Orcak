@@ -11,10 +11,10 @@ import org.bukkit.inventory.ItemStack;
 import top.mcocet.orcak.util.ConfigManager;
 import top.mcocet.orcak.Orcak;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 攻击频率限制监听器
@@ -26,7 +26,7 @@ public class AttackRateLimitListener implements Listener {
     private final Orcak plugin;
     private final ConfigManager configManager;
     // 存储玩家上次攻击时间（毫秒）
-    private final Map<UUID, Long> lastAttackTime = new HashMap<>();
+    private final Map<UUID, Long> lastAttackTime = new ConcurrentHashMap<>();
 
     public AttackRateLimitListener(Orcak plugin, ConfigManager configManager) {
         this.plugin = plugin;

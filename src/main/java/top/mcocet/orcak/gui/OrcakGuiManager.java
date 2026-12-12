@@ -497,8 +497,8 @@ public class OrcakGuiManager {
         String currentTitle = stats != null ? stats.getTitle() : "";
         boolean isTitleLocked = stats != null && stats.isTitleLocked();
         
-        // 每页显示的称号数量（5行 x 7列 = 35个）
-        int itemsPerPage = 35;
+        // 标题/控制栏占用首尾行，内容安全区为第3~5行中间7列，共21个
+        int itemsPerPage = 21;
         int totalPages = (allTitles.size() - 1) / itemsPerPage + 1;
         
         // 确保页码有效
@@ -516,7 +516,13 @@ public class OrcakGuiManager {
                 viewer.sendMessage("§c你的称号已被锁定，无法清除！");
                 return;
             }
-            databaseManager.setPlayerTitle(target.getUniqueId(), target.getName(), "");
+            try {
+                databaseManager.setPlayerTitle(target.getUniqueId(), target.getName(), "");
+            } catch (RuntimeException exception) {
+                viewer.sendMessage("§c清除称号失败，请查看控制台日志。");
+                plugin.getLogger().severe("清除玩家称号失败: " + target.getName() + " - " + exception.getMessage());
+                return;
+            }
             if (adminMode && !viewer.equals(target)) {
                 viewer.sendMessage("§a已清除玩家 " + target.getName() + " 的称号！");
                 target.sendMessage("§e管理员已清除你的称号！");
@@ -583,7 +589,13 @@ public class OrcakGuiManager {
                             viewer.sendMessage("§c你的称号已被锁定，无法更换！请联系管理员解锁。");
                             return;
                         }
-                        databaseManager.setPlayerTitle(target.getUniqueId(), target.getName(), title);
+                        try {
+                            databaseManager.setPlayerTitle(target.getUniqueId(), target.getName(), title);
+                        } catch (RuntimeException exception) {
+                            viewer.sendMessage("§c设置称号失败，请查看控制台日志。");
+                            plugin.getLogger().severe("设置玩家称号失败: " + target.getName() + " - " + exception.getMessage());
+                            return;
+                        }
                         if (adminMode && !viewer.equals(target)) {
                             if (isAdminTitle) {
                                 viewer.sendMessage("§a已设置玩家 " + target.getName() + " 的专属称号为: " + translateColorCodes(title));

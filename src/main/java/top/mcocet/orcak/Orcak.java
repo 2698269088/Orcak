@@ -12,15 +12,20 @@ public final class Orcak extends JavaPlugin {
 
     private ConfigManager configManager;
     private DatabaseManager databaseManager;
-    private boolean isGlobalMuted = false;
+    private volatile boolean isGlobalMuted = false;
     private BannedItemsManager bannedItemsManager;
     private OrcakGuiManager guiManager;
     private TempBanManager tempBanManager;
     private ScoreboardManager scoreboardManager;
+    private FlyCommand flyCommand;
+    private OrcakCommand orcakCommand;
+    private CommandLimitListener commandLimitListener;
+    private ItemLimitListener itemLimitListener;
+    private CustomHelpCommand customHelpCommand;
 
 
     // 存储被锁定位置的玩家及其锁定位置
-    private final java.util.Map<org.bukkit.entity.Player, org.bukkit.Location> lockedPositions = new java.util.HashMap<>();
+    private final java.util.Map<java.util.UUID, org.bukkit.Location> lockedPositions = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
     public void onEnable() {
@@ -46,7 +51,8 @@ public final class Orcak extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new PlayerDataListener(this, databaseManager), this);
 
         // 注册命令执行限制监听器
-        getServer().getPluginManager().registerEvents(new CommandLimitListener(this, configManager), this);
+        commandLimitListener = new CommandLimitListener(this, configManager);
+        getServer().getPluginManager().registerEvents(commandLimitListener, this);
 
         // 注册聊天颜色监听器
         getServer().getPluginManager().registerEvents(new ChatColorListener(this, databaseManager), this);
@@ -88,10 +94,11 @@ public final class Orcak extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new BannedItemListener(this, configManager, bannedItemsManager), this);
 
         // 注册物品数量限制监听器
-        getServer().getPluginManager().registerEvents(new ItemLimitListener(this, configManager), this);
+        itemLimitListener = new ItemLimitListener(this, configManager);
+        getServer().getPluginManager().registerEvents(itemLimitListener, this);
 
         // 初始化自定义帮助命令处理器
-        CustomHelpCommand customHelpCommand = new CustomHelpCommand(this, configManager);
+        customHelpCommand = new CustomHelpCommand(this, configManager);
 
         // 注册命令拦截监听器
         getServer().getPluginManager().registerEvents(new HelpCommandListener(customHelpCommand), this);
@@ -102,19 +109,17 @@ public final class Orcak extends JavaPlugin {
         getCommand("stat").setTabCompleter(statExecutor);
 
         // 注册orcak母命令执行器和补全器
-        OrcakCommand orcakExecutor = new OrcakCommand(this, databaseManager, tempBanManager);
-        getCommand("orcak").setExecutor(orcakExecutor);
-        getCommand("orcak").setTabCompleter(orcakExecutor);
+        orcakCommand = new OrcakCommand(this, databaseManager, tempBanManager);
+        getCommand("orcak").setExecutor(orcakCommand);
+        getCommand("orcak").setTabCompleter(orcakCommand);
 
-        // 注册临时封禁投票命令
-        if (getConfigManager().getConfig().getBoolean("temp-ban-vote.enabled", true)) {
-            TempBanCommand tempBanExecutor = new TempBanCommand(this, tempBanManager);
-            getCommand("tdban").setExecutor(tempBanExecutor);
-            getCommand("tdban").setTabCompleter(tempBanExecutor);
-        }
+        // 注册临时封禁投票命令；是否可使用由配置在运行时动态判断
+        TempBanCommand tempBanExecutor = new TempBanCommand(this, tempBanManager);
+        getCommand("tdban").setExecutor(tempBanExecutor);
+        getCommand("tdban").setTabCompleter(tempBanExecutor);
 
         // 注册跟随清理监听器
-        getServer().getPluginManager().registerEvents(new FollowCleanupListener(orcakExecutor), this);
+        getServer().getPluginManager().registerEvents(new FollowCleanupListener(orcakCommand), this);
 
         // 注册chatcolor命令执行器和补全器
         ChatColorCommand chatColorExecutor = new ChatColorCommand(this, databaseManager);
@@ -125,6 +130,11 @@ public final class Orcak extends JavaPlugin {
         SuicideCommand suicideExecutor = new SuicideCommand(this);
         getCommand("514").setExecutor(suicideExecutor);
         getCommand("k").setExecutor(suicideExecutor);
+
+        // 注册飞行命令执行器和清理监听器
+        flyCommand = new FlyCommand(this);
+        getCommand("fly").setExecutor(flyCommand);
+        getServer().getPluginManager().registerEvents(flyCommand, this);
 
         // 注册title命令执行器和补全器
         TitleCommand titleExecutor = new TitleCommand(this, databaseManager);
@@ -137,13 +147,10 @@ public final class Orcak extends JavaPlugin {
         // 注册GUI事件监听器
         getServer().getPluginManager().registerEvents(new GuiListener(), this);
 
-        // 初始化计分板管理器
-        if (getConfigManager().getConfig().getBoolean("scoreboard.enabled", true)) {
-            scoreboardManager = new ScoreboardManager(this);
-            scoreboardManager.startUpdater();
-            // 注册计分板加入监听器
-            getServer().getPluginManager().registerEvents(new ScoreboardJoinListener(this), this);
-        }
+        // 初始化计分板管理器；enable 开关由管理器在启动和重载时动态判断
+        scoreboardManager = new ScoreboardManager(this);
+        scoreboardManager.startUpdater();
+        getServer().getPluginManager().registerEvents(new ScoreboardJoinListener(this), this);
 
         // 从数据库加载位置锁定信息
         loadPositionLocks();
@@ -172,6 +179,16 @@ public final class Orcak extends JavaPlugin {
             scoreboardManager.cleanup();
         }
 
+        // 清理飞行命令状态和定时任务
+        if (flyCommand != null) {
+            flyCommand.cleanup();
+        }
+
+        // 清理跟随、Ground 任务及临时位置锁
+        if (orcakCommand != null) {
+            orcakCommand.cleanupAll();
+        }
+
         // 关闭数据库连接
         if (databaseManager != null) {
             databaseManager.close();
@@ -185,6 +202,30 @@ public final class Orcak extends JavaPlugin {
      */
     public ConfigManager getConfigManager() {
         return configManager;
+    }
+
+    /**
+     * 重载可热更新的配置和缓存。
+     */
+    public void reloadPluginConfiguration() {
+        reloadConfig();
+        configManager.reloadConfig();
+
+        if (commandLimitListener != null) {
+            commandLimitListener.reloadMonitoredCommands();
+        }
+        if (itemLimitListener != null) {
+            itemLimitListener.reloadLimits();
+        }
+        if (customHelpCommand != null) {
+            customHelpCommand.reloadConfig();
+        }
+        if (flyCommand != null) {
+            flyCommand.onConfigReload();
+        }
+        if (scoreboardManager != null) {
+            scoreboardManager.reload();
+        }
     }
 
     /**
@@ -217,10 +258,13 @@ public final class Orcak extends JavaPlugin {
      * 锁定玩家的位置
      */
     public void lockPlayerPosition(org.bukkit.entity.Player player, org.bukkit.Location location) {
-        lockedPositions.put(player, location);
+        lockedPositions.put(player.getUniqueId(), location);
 
         // 更新数据库中的位置锁定信息
         PlayerStats stats = databaseManager.getPlayerStats(player.getUniqueId());
+        if (stats == null) {
+            stats = databaseManager.loadPlayerStats(player.getUniqueId(), player.getName());
+        }
         if (stats != null) {
             stats.setPosLocked(true);
             stats.setLockedWorld(location.getWorld().getName());
@@ -235,10 +279,19 @@ public final class Orcak extends JavaPlugin {
      * 解锁玩家的位置
      */
     public void unlockPlayerPosition(org.bukkit.entity.Player player) {
-        lockedPositions.remove(player);
+        unlockPlayerPosition(player.getUniqueId(), player.getName());
+    }
 
-        // 更新数据库中的位置锁定信息
-        PlayerStats stats = databaseManager.getPlayerStats(player.getUniqueId());
+    /**
+     * 按 UUID 解锁位置，玩家离线时也能清理数据库状态。
+     */
+    public void unlockPlayerPosition(java.util.UUID playerId, String playerName) {
+        lockedPositions.remove(playerId);
+
+        PlayerStats stats = databaseManager.getPlayerStats(playerId);
+        if (stats == null && playerName != null) {
+            stats = databaseManager.loadPlayerStats(playerId, playerName);
+        }
         if (stats != null) {
             stats.setPosLocked(false);
             stats.setLockedWorld("");
@@ -254,7 +307,7 @@ public final class Orcak extends JavaPlugin {
      */
     public boolean isPlayerPositionLocked(org.bukkit.entity.Player player) {
         // 首先检查内存中的锁定状态
-        if (lockedPositions.containsKey(player)) {
+        if (lockedPositions.containsKey(player.getUniqueId())) {
             return true;
         }
 
@@ -268,8 +321,13 @@ public final class Orcak extends JavaPlugin {
      */
     public org.bukkit.Location getLockedPosition(org.bukkit.entity.Player player) {
         // 首先检查内存中的位置
-        if (lockedPositions.containsKey(player)) {
-            return lockedPositions.get(player);
+        org.bukkit.Location memoryLocation = lockedPositions.get(player.getUniqueId());
+        if (memoryLocation != null && memoryLocation.getWorld() != null
+            && org.bukkit.Bukkit.getWorld(memoryLocation.getWorld().getName()) != null) {
+            return memoryLocation;
+        }
+        if (memoryLocation != null) {
+            lockedPositions.remove(player.getUniqueId());
         }
 
         // 然后从数据库加载位置
@@ -279,6 +337,9 @@ public final class Orcak extends JavaPlugin {
             if (world != null) {
                 return new org.bukkit.Location(world, stats.getLockedX(), stats.getLockedY(), stats.getLockedZ());
             }
+
+            getLogger().warning("玩家 " + player.getName() + " 的位置锁世界不存在或尚未加载: " + stats.getLockedWorld() + "，已清除该无效锁");
+            unlockPlayerPosition(player.getUniqueId(), player.getName());
         }
 
         return null;
@@ -288,7 +349,13 @@ public final class Orcak extends JavaPlugin {
      * 获取所有被锁定位置的玩家
      */
     public java.util.Set<org.bukkit.entity.Player> getLockedPlayers() {
-        return lockedPositions.keySet();
+        java.util.Set<org.bukkit.entity.Player> players = new java.util.HashSet<>();
+        for (org.bukkit.entity.Player player : getServer().getOnlinePlayers()) {
+            if (lockedPositions.containsKey(player.getUniqueId())) {
+                players.add(player);
+            }
+        }
+        return players;
     }
 
     /**
@@ -298,11 +365,17 @@ public final class Orcak extends JavaPlugin {
         // 遍历所有在线玩家并检查他们的位置锁定状态
         for (org.bukkit.entity.Player player : getServer().getOnlinePlayers()) {
             PlayerStats stats = databaseManager.getPlayerStats(player.getUniqueId());
+            if (stats == null) {
+                stats = databaseManager.loadPlayerStats(player.getUniqueId(), player.getName());
+            }
             if (stats != null && stats.isPosLocked()) {
                 org.bukkit.World world = org.bukkit.Bukkit.getWorld(stats.getLockedWorld());
                 if (world != null) {
                     org.bukkit.Location location = new org.bukkit.Location(world, stats.getLockedX(), stats.getLockedY(), stats.getLockedZ());
-                    lockedPositions.put(player, location);
+                    lockedPositions.put(player.getUniqueId(), location);
+                } else {
+                    getLogger().warning("无法加载玩家 " + player.getName() + " 的位置锁世界: " + stats.getLockedWorld() + "，已清除该无效锁");
+                    unlockPlayerPosition(player.getUniqueId(), player.getName());
                 }
             }
         }
@@ -324,6 +397,20 @@ public final class Orcak extends JavaPlugin {
      */
     public ScoreboardManager getScoreboardManager() {
         return scoreboardManager;
+    }
+
+    /**
+     * 获取飞行命令执行器
+     */
+    public FlyCommand getFlyCommand() {
+        return flyCommand;
+    }
+
+    /**
+     * 获取 Orcak 命令执行器
+     */
+    public OrcakCommand getOrcakCommand() {
+        return orcakCommand;
     }
 
     /**

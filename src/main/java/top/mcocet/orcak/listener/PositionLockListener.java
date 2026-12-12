@@ -21,6 +21,10 @@ public class PositionLockListener implements Listener {
         // 检查玩家位置是否被锁定
         if (plugin.isPlayerPositionLocked(player)) {
             Location lockedLocation = plugin.getLockedPosition(player);
+            if (lockedLocation == null || lockedLocation.getWorld() == null) {
+                // 世界不存在或锁已失效时不再阻塞玩家；Orcak 会记录警告并清除无效锁
+                return;
+            }
 
             // 检查玩家是否试图移动（忽略Y轴微小变化，因为可能会因跳跃或重力导致Y值改变）
             if (Math.abs(event.getFrom().getX() - lockedLocation.getX()) > 0.01 ||

@@ -107,12 +107,15 @@ public class FillCommand implements CommandExecutor, TabCompleter {
 
         World world = loc1.getWorld();
 
-        // 计算方块数量
-        long volume = (long) (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
-        
+        // Folia 必须按区块派发方块操作，不能在命令执行者区域扫描整个区域
+        if (plugin.isFolia()) {
+            executeFoliaFill(sender, world, minX, minY, minZ, maxX, maxY, maxZ,
+                mode, material, replaceMaterial);
+            return true;
+        }
+
         // 收集所有需要处理的方块位置（只存储坐标和类型，不存储 Block 对象）
         List<BlockPos> positions = new ArrayList<>();
-        
         for (int x = minX; x <= maxX; x++) {
             for (int y = minY; y <= maxY; y++) {
                 for (int z = minZ; z <= maxZ; z++) {
@@ -130,13 +133,96 @@ public class FillCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        sender.sendMessage("§e正在填充区域... 预计处理 §f" + positions.size() + " §e个方块，分 §f" + 
+        sender.sendMessage("§e正在填充区域... 预计处理 §f" + positions.size() + " §e个方块，分 §f" +
                           ((positions.size() + BATCH_SIZE - 1) / BATCH_SIZE) + " §e批次执行");
-
-        // 分批次异步执行
         executeBatched(sender, world, positions, 0, mode, material, replaceMaterial);
-
         return true;
+    }
+
+    /**
+     * Folia 下按区块调度填充，每个区块只在所属区域线程中读取和修改方块。
+     */
+    private void executeFoliaFill(CommandSender sender, World world,
+                                  int minX, int minY, int minZ,
+                                  int maxX, int maxY, int maxZ,
+                                  FillMode mode, Material material, Material replaceMaterial) {
+        int minChunkX = minX >> 4;
+        int maxChunkX = maxX >> 4;
+        int minChunkZ = minZ >> 4;
+        int maxChunkZ = maxZ >> 4;
+        int totalChunks = (maxChunkX - minChunkX + 1) * (maxChunkZ - minChunkZ + 1);
+
+        java.util.concurrent.atomic.AtomicInteger remaining = new java.util.concurrent.atomic.AtomicInteger(totalChunks);
+        java.util.concurrent.atomic.AtomicInteger processed = new java.util.concurrent.atomic.AtomicInteger();
+        sendToSender(sender, "§e正在填充区域... 共 §f" + totalChunks + " §e个区块，正在按区域执行");
+
+        for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
+            for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
+                final int cx = chunkX;
+                final int cz = chunkZ;
+                Bukkit.getRegionScheduler().run(plugin, world, cx, cz, scheduledTask -> {
+                    try {
+                        int count = applyBoundsInChunk(world, cx, cz,
+                            minX, minY, minZ, maxX, maxY, maxZ, mode, material, replaceMaterial);
+                        processed.addAndGet(count);
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) {
+                            int total = processed.get();
+                            if (total == 0) {
+                                sendToSender(sender, "§e没有需要填充的方块。");
+                            } else if (mode == FillMode.REPLACE && replaceMaterial != null) {
+                                sendToSender(sender, "§a填充完成！已替换 §f" + total + " §a个方块为 §f" + material.name().toLowerCase());
+                            } else {
+                                sendToSender(sender, "§a填充完成！已处理 §f" + total + " §a个方块");
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    private int applyBoundsInChunk(World world, int chunkX, int chunkZ,
+                                   int minX, int minY, int minZ,
+                                   int maxX, int maxY, int maxZ,
+                                   FillMode mode, Material material, Material replaceMaterial) {
+        int startX = Math.max(minX, chunkX << 4);
+        int endX = Math.min(maxX, (chunkX << 4) + 15);
+        int startZ = Math.max(minZ, chunkZ << 4);
+        int endZ = Math.min(maxZ, (chunkZ << 4) + 15);
+        int processed = 0;
+
+        for (int x = startX; x <= endX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = startZ; z <= endZ; z++) {
+                    Block block = world.getBlockAt(x, y, z);
+                    BlockOpType opType = getBlockOpType(block, x, y, z,
+                        minX, minY, minZ, maxX, maxY, maxZ, mode, replaceMaterial);
+                    if (opType == null) {
+                        continue;
+                    }
+                    if (opType.destroy && block.getType() != Material.AIR) {
+                        block.breakNaturally();
+                    }
+                    block.setType(material);
+                    processed++;
+                }
+            }
+        }
+        return processed;
+    }
+
+    private void sendToSender(CommandSender sender, String message) {
+        if (!plugin.isFolia()) {
+            sender.sendMessage(message);
+            return;
+        }
+        if (sender instanceof Player) {
+            Player player = (Player) sender;
+            player.getScheduler().run(plugin, task -> player.sendMessage(message), null);
+        } else {
+            Bukkit.getGlobalRegionScheduler().run(plugin, task -> sender.sendMessage(message));
+        }
     }
 
     /**

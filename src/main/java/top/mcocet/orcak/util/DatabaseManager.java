@@ -72,7 +72,7 @@ public class DatabaseManager {
     /**
      * 导出所有玩家数据（用于迁移）
      */
-    public List<PlayerStatsData> exportAllPlayerStats() {
+    public synchronized List<PlayerStatsData> exportAllPlayerStats() {
         return database.exportAllPlayerStats();
     }
     
@@ -216,10 +216,16 @@ public class DatabaseManager {
     /**
      * 关闭数据库连接
      */
-    public void close() {
-        // 保存所有在线玩家的数据
-        playerStatsCache.values().forEach(this::savePlayerStats);
-        
+    public synchronized void close() {
+        // 保存所有在线玩家的数据；单个玩家保存失败不能阻止关闭连接
+        for (PlayerStats stats : new ArrayList<>(playerStatsCache.values())) {
+            try {
+                savePlayerStats(stats);
+            } catch (RuntimeException e) {
+                plugin.getLogger().severe("关闭数据库前保存玩家数据失败: " + stats.getPlayerName() + " - " + e.getMessage());
+            }
+        }
+
         if (database != null) {
             database.close();
         }

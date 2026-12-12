@@ -63,39 +63,41 @@ public class ChatRateLimitListener implements Listener {
      */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPlayerChat(AsyncPlayerChatEvent event) {
-        if (!isRateLimitEnabled()) {
-            return;
-        }
-        
         Player player = event.getPlayer();
-        
-        // 检查是否为管理员，如果是则跳过限制
-        if (shouldBypassForAdmins() && isAdmin(player)) {
-            return;
-        }
-        
-        // 检查是否为全局禁言
+
+        // 禁言与频率限制开关无关，必须优先执行
         if (plugin.isGlobalMuted()) {
             event.setCancelled(true);
-            
             if (shouldSendWarning()) {
                 sendWarning(player, getGlobalMuteWarningMessage());
             }
-            
             return;
         }
-        
-        // 检查玩家是否被禁言
-        if (databaseManager.isPlayerMuted(player.getUniqueId())) {
-            event.setCancelled(true);
-            
-            if (shouldSendWarning()) {
-                sendWarning(player, getMuteWarningMessage());
+
+        try {
+            if (databaseManager.isPlayerMuted(player.getUniqueId())) {
+                event.setCancelled(true);
+                if (shouldSendWarning()) {
+                    sendWarning(player, getMuteWarningMessage());
+                }
+                return;
             }
-            
+        } catch (RuntimeException e) {
+            plugin.getLogger().severe("查询玩家禁言状态失败，出于安全考虑拒绝本次聊天: "
+                + player.getName() + " - " + e.getMessage());
+            event.setCancelled(true);
             return;
         }
-        
+
+        if (!isRateLimitEnabled()) {
+            return;
+        }
+
+        // 管理员只豁免频率限制，不能绕过禁言
+        if (shouldBypassForAdmins() && isAdmin(player)) {
+            return;
+        }
+
         UUID playerId = player.getUniqueId();
         long currentTime = System.currentTimeMillis();
         

@@ -16,6 +16,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.stream.Collectors;
 
 // Folia 兼容导入
@@ -42,7 +44,16 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
 
 
     // 存储跟随任务：key=管理员UUID, value=任务对象（BukkitTask 或 Folia ScheduledTask）
-    private final Map<UUID, Object> followTasks = new HashMap<>();
+    private final Map<UUID, Object> followTasks = new ConcurrentHashMap<>();
+
+    // 存储地面拉回监控任务：key=目标玩家UUID, value=任务对象（BukkitTask 或 Folia ScheduledTask）
+    private final Map<UUID, Object> groundTasks = new ConcurrentHashMap<>();
+
+    // 记录每个玩家每次拉回的时间戳（毫秒），用于统计时间窗口内的拉回次数：key=目标玩家UUID
+    private final Map<UUID, java.util.Deque<Long>> groundPullTimestamps = new ConcurrentHashMap<>();
+
+    // Ground 临时位置锁会话
+    private final Map<UUID, GroundLockSession> groundLockSessions = new ConcurrentHashMap<>();
     
     // 保存插件实例引用（用于静态方法访问）
     private static Orcak pluginInstance;
@@ -237,9 +248,9 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§6========== §eOrcak 管理命令 §6==========");
         sender.sendMessage("§7/orcak sync [玩家] - 同步原版数据（不填则同步全部）");
         sender.sendMessage("§7/orcak set <玩家> <字段> <值> - 手动修改数据");
-        sender.sendMessage("§7字段: playtime, kills, deaths");
+        sender.sendMessage("§7  字段: playtime, kills, deaths");
         sender.sendMessage("§7/orcak color <名字颜色> [消息颜色] - 设置聊天颜色");
-        sender.sendMessage("§7颜色代码: &0-&9, &a-&f (例如: &c红色, &a绿色)");
+        sender.sendMessage("§7  颜色代码: &0-&9, &a-&f (例如: &c红色, &a绿色)");
         sender.sendMessage("§7/orcak mute <玩家> - 禁言玩家");
         sender.sendMessage("§7/orcak unmute <玩家> - 取消禁言玩家");
         sender.sendMessage("§7/orcak muteall - 开启/关闭全员禁言（临时性，重启失效）");
@@ -251,7 +262,7 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/orcak listall - 列出所有玩家（包含统计记录）");
         sender.sendMessage("§7/orcak info <玩家> - 查询指定玩家的全部信息");
         sender.sendMessage("§7/orcak lockpos <玩家> [x] [y] [z] [世界] - 锁定玩家坐标，无法移动");
-        sender.sendMessage("§7         不指定坐标时锁定玩家当前坐标，指定坐标时锁定到指定坐标");
+        sender.sendMessage("§7  不指定坐标时锁定玩家当前坐标，指定坐标时锁定到指定坐标");
         sender.sendMessage("§7/orcak unlockpos <玩家> - 解除玩家坐标锁定");
         sender.sendMessage("§7/orcak addbanned - 将手中物品添加到违禁物品列表");
         sender.sendMessage("§7/orcak removebanned <索引> - 移除指定位置的违禁物品");
@@ -263,7 +274,7 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/orcak title [玩家] - 打开称号设置界面（管理员可为他人设置）");
         sender.sendMessage("§7/orcak delete <玩家> - 从数据库中删除玩家数据");
         sender.sendMessage("§7/orcak migrate <sqlite|mysql> - 数据库迁移（SQLite与MySQL互迁）");
-        sender.sendMessage("§7/orcak ground <玩家> - 将玩家强制拉回地面");
+        sender.sendMessage("§7/orcak ground <玩家> - 强制拉回地面并持续施加伤害，频繁拉回将停止拉回并只保留指定血量（可配置改为锁定位置）");
         sender.sendMessage("§7/orcak reload - 重载配置文件");
         sender.sendMessage("§6================================");
     }
@@ -624,13 +635,12 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§e正在重载配置文件...");
 
         try {
-            // 重新加载配置
-            plugin.getConfigManager().reloadConfig();
+            // 同步刷新 plugin.getConfig()、ConfigManager 及构造时缓存的组件配置
+            plugin.reloadPluginConfiguration();
 
             sender.sendMessage("§a配置文件重载成功！");
-            sender.sendMessage("§7- 死亡消息配置已更新");
-            sender.sendMessage("§7- 所有限制配置已更新");
-            sender.sendMessage("§7- 聊天颜色配置已更新");
+            sender.sendMessage("§7- 所有限制、消息、命令缓存和计分板配置已更新");
+            sender.sendMessage("§7- 数据库类型等启动结构配置仍需重启服务器后生效");
 
             // 记录日志
             plugin.getLogger().info("配置文件已由 " + sender.getName() + " 重载");
@@ -856,13 +866,24 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         // 创建定时任务，每2tick更新位置（平衡流畅度和性能）
         Object task;
         if (plugin.isFolia()) {
-            // Folia 环境：使用区域化调度器
-            task = admin.getScheduler().runAtFixedRate(
+            // 在目标玩家所属区域读取位置，再通过 teleportAsync 跨区传送管理员
+            final org.bukkit.Location initialAdminLocation = admin.getLocation().clone();
+            task = target.getScheduler().runAtFixedRate(
                 plugin,
-                (t) -> teleportAbovePlayer(admin, target),
-                null,
-                2L,  // 初始延迟 2 tick
-                2L   // 每 2 tick 执行一次（每秒30次）
+                (t) -> {
+                    if (!admin.isOnline() || !target.isOnline()) {
+                        stopFollowing(admin);
+                        return;
+                    }
+                    org.bukkit.Location targetLocation = target.getLocation().clone();
+                    targetLocation.add(0, 3, 0);
+                    targetLocation.setYaw(initialAdminLocation.getYaw());
+                    targetLocation.setPitch(initialAdminLocation.getPitch());
+                    admin.teleportAsync(targetLocation);
+                },
+                () -> stopFollowing(admin),
+                2L,
+                2L
             );
         } else {
             // 普通 Bukkit 环境
@@ -1089,9 +1110,14 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         }
 
         String targetType = args[1].toLowerCase();
+        if (!targetType.equals("sqlite") && !targetType.equals("mysql")) {
+            sender.sendMessage("§c不支持的数据库类型: " + targetType);
+            sender.sendMessage("§7用法: /orcak migrate <sqlite|mysql>");
+            return;
+        }
         String currentType = databaseManager.getDatabaseType();
 
-        if (targetType.equals(currentType)) {
+        if (targetType.equalsIgnoreCase(currentType)) {
             sender.sendMessage("§c目标数据库类型与当前类型相同，无需迁移！");
             return;
         }
@@ -1125,36 +1151,31 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
     }
 
     private void performMigration(CommandSender sender, String targetType, java.util.Map<String, Object> dbConfig) {
+        Database targetDatabase = null;
         try {
             // 创建目标数据库实例
-            Database targetDatabase = DatabaseFactory.createDatabase(plugin, targetType, dbConfig);
+            targetDatabase = DatabaseFactory.createDatabase(plugin, targetType, dbConfig);
 
             if (!targetDatabase.isHealthy()) {
-                Bukkit.getScheduler().runTask(plugin, () -> {
-                    sender.sendMessage("§c目标数据库连接失败，请检查配置！");
-                });
-                return;
+                throw new IllegalStateException("目标数据库连接失败，请检查配置");
             }
 
-            // 导出当前数据库数据
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                sender.sendMessage("§e正在导出当前数据库数据...");
-            });
+            runForSender(sender, () -> sender.sendMessage("§e正在导出当前数据库数据..."));
 
             java.util.List<PlayerStatsData> allData = databaseManager.exportAllPlayerStats();
 
-            Bukkit.getScheduler().runTask(plugin, () -> {
+            runForSender(sender, () -> {
                 sender.sendMessage("§a已导出 §f" + allData.size() + " §a条玩家数据");
                 sender.sendMessage("§e正在导入到目标数据库...");
             });
 
             // 导入到目标数据库
             int imported = targetDatabase.importPlayerStats(allData);
+            if (imported != allData.size()) {
+                throw new IllegalStateException("仅成功导入 " + imported + "/" + allData.size() + " 条数据，请勿切换数据库");
+            }
 
-            // 关闭目标数据库
-            targetDatabase.close();
-
-            Bukkit.getScheduler().runTask(plugin, () -> {
+            runForSender(sender, () -> {
                 sender.sendMessage("§a数据库迁移完成！");
                 sender.sendMessage("§a成功迁移 §f" + imported + " §a条玩家数据");
                 sender.sendMessage("§7请修改配置文件中的 database.type 为 §f" + targetType + " §7并重启服务器以使用新数据库");
@@ -1163,11 +1184,29 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
             plugin.getLogger().info("数据库迁移完成: " + databaseManager.getDatabaseType() + " -> " + targetType + ", 共迁移 " + imported + " 条数据");
 
         } catch (Exception e) {
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                sender.sendMessage("§c数据库迁移失败: " + e.getMessage());
-            });
+            runForSender(sender, () -> sender.sendMessage("§c数据库迁移失败: " + e.getMessage()));
             plugin.getLogger().severe("数据库迁移失败: " + e.getMessage());
             e.printStackTrace();
+        } finally {
+            if (targetDatabase != null) {
+                targetDatabase.close();
+            }
+        }
+    }
+
+    /**
+     * 将通知任务调度到命令发送者所属的线程。
+     */
+    private void runForSender(CommandSender sender, Runnable action) {
+        if (!plugin.isFolia()) {
+            Bukkit.getScheduler().runTask(plugin, action);
+            return;
+        }
+
+        if (sender instanceof Player) {
+            ((Player) sender).getScheduler().run(plugin, task -> action.run(), null);
+        } else {
+            Bukkit.getGlobalRegionScheduler().run(plugin, task -> action.run());
         }
     }
 
@@ -1232,6 +1271,16 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
         boolean enabled = plugin.getConfigManager().getConfig().getBoolean("anti-attack.enabled", false);
         if (!enabled) {
             sender.sendMessage("§c反击功能未启用！");
+            return;
+        }
+
+        String requiredPermission = plugin.getConfigManager().getConfig()
+            .getString("anti-attack.permission", "orcak.anti-attack");
+        if (requiredPermission == null || requiredPermission.isBlank()) {
+            requiredPermission = "orcak.anti-attack";
+        }
+        if (!sender.hasPermission(requiredPermission)) {
+            sender.sendMessage("§c你没有执行反击的权限。");
             return;
         }
 
@@ -1720,6 +1769,9 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
 
     /**
      * 处理 ground 子命令 - 将玩家强制拉回地面
+     * 拉回后持续检测玩家是否落地，未落地则继续拉回并施加伤害；
+     * 时间窗口内拉回次数超过阈值时：若开启 lock-on-exceed 则锁定玩家位置并延时结算伤害，
+     * 否则直接停止拉回并结算伤害，使玩家只保留指定血量
      */
     private void handleGround(CommandSender sender, String[] args) {
         if (!sender.hasPermission("orcak.admin")) {
@@ -1740,54 +1792,348 @@ public class OrcakCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
+        // 如果该玩家已有进行中的拉回监控或临时锁，先安全清理再重新开始
+        UUID targetId = targetPlayer.getUniqueId();
+        stopGroundTask(targetId);
+        groundPullTimestamps.remove(targetId);
+        releaseGroundLock(targetId, false);
+
+        if (plugin.getFlyCommand() != null && plugin.getFlyCommand().stopFlightForGround(targetPlayer)) {
+            targetPlayer.sendMessage("§e你的 /fly 飞行已被 Ground 处理结束。");
+        }
+
+        long interval = plugin.getConfigManager().getConfig().getLong("ground-command.check-interval-ticks", 5L);
+        if (interval < 1L) {
+            interval = 1L;
+        }
+
         if (plugin.isFolia()) {
-            // Folia 环境：使用玩家区域调度器执行方块读取
-            targetPlayer.getScheduler().runDelayed(plugin, (task) -> {
-                performGroundTeleport(sender, targetPlayer);
-            }, null, 1L);  // 延迟1 tick执行
+            // Folia 环境：使用玩家区域调度器
+            ScheduledTask task = targetPlayer.getScheduler().runAtFixedRate(
+                plugin,
+                (t) -> groundMonitorTick(sender, targetPlayer),
+                null,
+                1L,      // 初始延迟 1 tick（先执行第一次拉回）
+                interval // 检测间隔
+            );
+            groundTasks.put(targetPlayer.getUniqueId(), task);
         } else {
-            // 普通 Bukkit 环境：直接执行
-            performGroundTeleport(sender, targetPlayer);
+            // 普通 Bukkit 环境
+            BukkitTask task = Bukkit.getScheduler().runTaskTimer(
+                plugin,
+                () -> groundMonitorTick(sender, targetPlayer),
+                1L,      // 初始延迟 1 tick（先执行第一次拉回）
+                interval // 检测间隔
+            );
+            groundTasks.put(targetPlayer.getUniqueId(), task);
         }
     }
 
     /**
-     * 执行将玩家拉回地面的实际逻辑
+     * 地面拉回监控任务的单次检测逻辑
      */
-    private void performGroundTeleport(CommandSender sender, Player targetPlayer) {
+    private void groundMonitorTick(CommandSender sender, Player targetPlayer) {
+        UUID uuid = targetPlayer.getUniqueId();
+
+        // 玩家离线或已死亡，结束监控并清理临时状态
+        if (!targetPlayer.isOnline() || targetPlayer.isDead()) {
+            stopGroundTask(uuid);
+            groundPullTimestamps.remove(uuid);
+            releaseGroundLock(uuid, false);
+            return;
+        }
+
+        // 玩家已在地面或液体（水/岩浆）中，视为拉回成功，结束监控
+        // 注意：拉回落点为水/岩浆时会将玩家拉入液体，此时 isOnGround() 为 false，需单独判断
+        if (targetPlayer.isOnGround() || targetPlayer.isInWater() || targetPlayer.isInLava()) {
+            stopGroundTask(uuid);
+            groundPullTimestamps.remove(uuid);
+            return;
+        }
+
+        // 玩家不在地面，执行拉回
+        boolean pulled = pullPlayerToGround(targetPlayer);
+        if (!pulled) {
+            // 未找到可拉回的地面，结束监控
+            runForSender(sender, () -> sender.sendMessage(
+                "§c未找到地面，已停止对玩家 " + targetPlayer.getName() + " 的拉回。"));
+            stopGroundTask(uuid);
+            groundPullTimestamps.remove(uuid);
+            return;
+        }
+
+        // 记录本次拉回的时间戳，并清理窗口之外的旧记录
+        long now = System.currentTimeMillis();
+        long windowMillis = (long) (plugin.getConfigManager().getConfig()
+            .getDouble("ground-command.pull-window-seconds", 2.0) * 1000);
+        java.util.Deque<Long> timestamps = groundPullTimestamps
+            .computeIfAbsent(uuid, k -> new ConcurrentLinkedDeque<>());
+        timestamps.addLast(now);
+        while (!timestamps.isEmpty() && now - timestamps.peekFirst() > windowMillis) {
+            timestamps.pollFirst();
+        }
+
+        // 拉回期间持续施加伤害
+        applyGroundDamage(targetPlayer);
+
+        // 时间窗口内拉回次数超过阈值，按配置决定是否锁定玩家位置
+        int maxPulls = plugin.getConfigManager().getConfig()
+            .getInt("ground-command.max-pulls", 6);
+        if (timestamps.size() > maxPulls) {
+            stopGroundTask(uuid);
+            groundPullTimestamps.remove(uuid);
+
+            boolean lockOnExceed = plugin.getConfigManager().getConfig()
+                .getBoolean("ground-command.lock-on-exceed", false);
+            if (lockOnExceed) {
+                triggerGroundLock(sender, targetPlayer);
+            } else {
+                // 未启用位置锁定：仅停止拉回并结算伤害
+                double windowSeconds = plugin.getConfigManager().getConfig()
+                    .getDouble("ground-command.pull-window-seconds", 2.0);
+                settleGroundHealth(targetPlayer);
+                double finalWindowSeconds = windowSeconds;
+                runForSender(sender, () -> sender.sendMessage("§e玩家 " + targetPlayer.getName() + " 在 " +
+                    finalWindowSeconds + " 秒内被拉回次数过多，已停止拉回。"));
+                targetPlayer.sendMessage("§c你短时间内被拉回次数过多，拉回已停止！");
+                plugin.getLogger().info("[Ground] " + targetPlayer.getName() +
+                    " 拉回次数过多，已停止拉回（未启用位置锁定）");
+            }
+        }
+    }
+
+    /**
+     * 将玩家向下拉回最近的地面/液体
+     * @return 是否成功拉回
+     */
+    private boolean pullPlayerToGround(Player targetPlayer) {
         org.bukkit.Location currentLoc = targetPlayer.getLocation();
         org.bukkit.World world = currentLoc.getWorld();
 
-        // 从玩家当前Y坐标向下查找最近的地面
-        int groundY = -1;
+        // 从玩家当前Y坐标向下查找最近的地面或液体（水/岩浆）
+        int foundY = -1;
+        boolean isLiquid = false;
         for (int y = (int) currentLoc.getY(); y >= world.getMinHeight(); y--) {
             org.bukkit.block.Block block = world.getBlockAt((int) currentLoc.getX(), y, (int) currentLoc.getZ());
             if (block.getType() != org.bukkit.Material.AIR) {
-                // 找到地面方块，玩家应该站在其上方一格
-                groundY = y + 1;
+                foundY = y;
+                org.bukkit.Material type = block.getType();
+                // 判断落点是否为液体（水/岩浆）
+                isLiquid = type == org.bukkit.Material.WATER || type == org.bukkit.Material.LAVA;
                 break;
             }
         }
 
-        if (groundY == -1) {
-            sender.sendMessage("§c未找到地面，无法传送玩家。");
-            return;
+        if (foundY == -1) {
+            return false;
         }
 
-        // 创建目标位置（X和Z不变，Y为地面高度）
-        org.bukkit.Location groundLoc = currentLoc.clone();
-        groundLoc.setY(groundY);
+        // 创建目标位置（X和Z不变）
+        // 固体方块：玩家站在其上方一格；液体方块（水/岩浆）：将玩家直接拉入液体中
+        org.bukkit.Location targetLoc = currentLoc.clone();
+        targetLoc.setY(isLiquid ? foundY : foundY + 1);
 
         // 传送玩家
         if (plugin.isFolia()) {
-            targetPlayer.teleportAsync(groundLoc);
+            targetPlayer.teleportAsync(targetLoc);
         } else {
-            targetPlayer.teleport(groundLoc);
+            targetPlayer.teleport(targetLoc);
         }
 
-        // sender.sendMessage("§a已将玩家 " + targetPlayer.getName() + " 强制拉回地面！");
-        // targetPlayer.sendMessage("§e管理员已将你强制拉回地面。");
-        plugin.getLogger().info("[Ground] " + sender.getName() + " 将 " + targetPlayer.getName() + " 拉回地面");
+        return true;
+    }
+
+    /**
+     * 停止指定玩家的地面拉回监控任务
+     */
+    private void stopGroundTask(UUID uuid) {
+        Object task = groundTasks.remove(uuid);
+        if (task instanceof BukkitTask) {
+            ((BukkitTask) task).cancel();
+        } else if (task instanceof ScheduledTask) {
+            ((ScheduledTask) task).cancel();
+        }
+    }
+
+    /**
+     * 拉回次数超过阈值后锁定玩家位置，锁定结束后结算伤害并只保留指定血量
+     */
+    private void triggerGroundLock(CommandSender sender, Player targetPlayer) {
+        double lockSeconds = plugin.getConfigManager().getConfig()
+            .getDouble("ground-command.lock-seconds", 10.0);
+        UUID targetId = targetPlayer.getUniqueId();
+        releaseGroundLock(targetId, false);
+
+        // 只记录本次是否创建了锁；管理员原本已有的锁不能被 Ground 解除
+        boolean ownsLock = !plugin.isPlayerPositionLocked(targetPlayer);
+        if (ownsLock) {
+            plugin.lockPlayerPosition(targetPlayer, targetPlayer.getLocation());
+        }
+
+        GroundLockSession session = new GroundLockSession(
+            targetId, targetPlayer.getName(), ownsLock);
+        groundLockSessions.put(targetId, session);
+
+        double windowSeconds = plugin.getConfigManager().getConfig()
+            .getDouble("ground-command.pull-window-seconds", 2.0);
+        runForSender(sender, () -> sender.sendMessage("§e玩家 " + targetPlayer.getName() + " 在 " +
+            windowSeconds + " 秒内被拉回次数过多，已锁定其位置 " + lockSeconds + " 秒。"));
+        targetPlayer.sendMessage("§c你短时间内被拉回次数过多，位置已被锁定！");
+        plugin.getLogger().info("[Ground] " + sender.getName() + " 通过 ground 命令处理了 " +
+            targetPlayer.getName() + "，临时锁 " + lockSeconds + " 秒");
+
+        long delayTicks = Math.max(1L, (long) (lockSeconds * 20));
+        if (plugin.isFolia()) {
+            session.task = targetPlayer.getScheduler().runDelayed(plugin,
+                (task) -> finishGroundLock(targetId), null, delayTicks);
+        } else {
+            session.task = Bukkit.getScheduler().runTaskLater(plugin,
+                () -> finishGroundLock(targetId), delayTicks);
+        }
+    }
+
+    /**
+     * 锁定结束：只解除本次 Ground 创建的锁，并结算伤害。
+     */
+    private void finishGroundLock(UUID targetId) {
+        GroundLockSession session = groundLockSessions.remove(targetId);
+        if (session == null) {
+            return;
+        }
+        if (session.ownsLock) {
+            try {
+                plugin.unlockPlayerPosition(targetId, session.playerName);
+            } catch (RuntimeException e) {
+                plugin.getLogger().severe("[Ground] 解除临时位置锁失败: " + e.getMessage());
+            }
+        }
+
+        Player targetPlayer = Bukkit.getPlayer(targetId);
+        if (targetPlayer != null && targetPlayer.isOnline()) {
+            settleGroundHealth(targetPlayer);
+            targetPlayer.sendMessage(session.ownsLock ? "§e你的位置已解锁。"
+                : "§eGround 临时处理已结束，原有位置锁保持不变。");
+            plugin.getLogger().info("[Ground] " + targetPlayer.getName() + " 的 Ground 临时锁已结束");
+        }
+    }
+
+    private void releaseGroundLock(UUID targetId, boolean settleHealth) {
+        GroundLockSession session = groundLockSessions.remove(targetId);
+        if (session == null) {
+            return;
+        }
+        cancelTask(session.task);
+        if (session.ownsLock) {
+            try {
+                plugin.unlockPlayerPosition(targetId, session.playerName);
+            } catch (RuntimeException e) {
+                plugin.getLogger().severe("[Ground] 清理临时位置锁失败: " + e.getMessage());
+            }
+        }
+
+        if (settleHealth) {
+            Player targetPlayer = Bukkit.getPlayer(targetId);
+            if (targetPlayer != null && targetPlayer.isOnline()) {
+                settleGroundHealth(targetPlayer);
+            }
+        }
+    }
+
+    private void cancelTask(Object task) {
+        if (task instanceof BukkitTask) {
+            ((BukkitTask) task).cancel();
+        } else if (task instanceof ScheduledTask) {
+            ((ScheduledTask) task).cancel();
+        }
+    }
+
+    /**
+     * 玩家退出时清理跟随、Ground 任务和临时锁。
+     */
+    public void cleanupPlayerState(Player player) {
+        UUID playerId = player.getUniqueId();
+        stopFollowingIfActive(player);
+        stopGroundTask(playerId);
+        groundPullTimestamps.remove(playerId);
+        releaseGroundLock(playerId, false);
+    }
+
+    /**
+     * 插件禁用时取消全部任务并释放 Ground 自己创建的锁。
+     */
+    public void cleanupAll() {
+        cleanupAllFollowTasks();
+        for (UUID targetId : new ArrayList<>(groundTasks.keySet())) {
+            stopGroundTask(targetId);
+        }
+        for (UUID targetId : new ArrayList<>(groundLockSessions.keySet())) {
+            releaseGroundLock(targetId, false);
+        }
+        groundPullTimestamps.clear();
+    }
+
+    /**
+     * 结算伤害：使玩家只保留 ground-command.keep-health 指定的血量（-1 表示不结算）
+     */
+    private void settleGroundHealth(Player targetPlayer) {
+        if (!targetPlayer.isOnline() || targetPlayer.isDead()) {
+            return;
+        }
+
+        double keepHealth = plugin.getConfigManager().getConfig()
+            .getDouble("ground-command.keep-health", 1.0);
+        if (keepHealth < 0) {
+            return;
+        }
+
+        double maxHealth = targetPlayer.getAttribute(
+            org.bukkit.attribute.Attribute.MAX_HEALTH).getValue();
+        double targetHealth = Math.min(keepHealth, maxHealth);
+        double currentHealth = targetPlayer.getHealth();
+        if (currentHealth > targetHealth) {
+            targetPlayer.damage(currentHealth - targetHealth);
+        }
+    }
+
+    /**
+     * Ground 临时锁会话。
+     */
+    private static class GroundLockSession {
+        private final UUID playerId;
+        private final String playerName;
+        private final boolean ownsLock;
+        private Object task;
+
+        private GroundLockSession(UUID playerId, String playerName, boolean ownsLock) {
+            this.playerId = playerId;
+            this.playerName = playerName;
+            this.ownsLock = ownsLock;
+        }
+    }
+
+    /**
+     * 拉回后给予玩家伤害（ground-command.damage 可配置，0 表示不造成伤害）
+     */
+    private void applyGroundDamage(Player targetPlayer) {
+        double damage = plugin.getConfigManager().getConfig().getDouble("ground-command.damage", 10.0);
+        if (damage <= 0) {
+            return;
+        }
+
+        // 延迟1tick执行，确保传送完成后再造成伤害
+        if (plugin.isFolia()) {
+            targetPlayer.getScheduler().runDelayed(plugin, (task) -> {
+                if (targetPlayer.isOnline() && !targetPlayer.isDead()) {
+                    targetPlayer.damage(damage);
+                }
+            }, null, 1L);
+        } else {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (targetPlayer.isOnline() && !targetPlayer.isDead()) {
+                    targetPlayer.damage(damage);
+                }
+            });
+        }
     }
 
 

@@ -24,16 +24,23 @@ public class HelpCommandExecutor implements Listener {
     
     @EventHandler
     public void onPlayerCommand(PlayerCommandPreprocessEvent event) {
-        Player player = event.getPlayer();
-        String message = event.getMessage();
-        
-        // 检查是否是 help 命令（支持 /help, /minecraft:help 等）
-        if (!message.toLowerCase().startsWith("/help") && !message.toLowerCase().startsWith("/minecraft:help")) {
-            return; // 不是 help 命令，不处理
+        if (!configManager.getConfig().getBoolean("enable-custom-help", true)) {
+            return;
         }
-        
-        // 解析命令参数
-        String[] parts = message.split(" ");
+
+        Player player = event.getPlayer();
+        String message = event.getMessage().trim();
+        if (!message.startsWith("/")) {
+            return;
+        }
+
+        // 只精确匹配 help 本身，不能误拦截 /helpme 等命令
+        String[] parts = message.substring(1).split("\\s+");
+        String command = parts[0].toLowerCase();
+        if (!command.equals("help") && !command.equals("minecraft:help")) {
+            return;
+        }
+
         boolean isOrcakHelp = parts.length > 1 && parts[1].equalsIgnoreCase("orcak");
         
         // 如果玩家输入了 /help orcak，直接显示插件帮助内容

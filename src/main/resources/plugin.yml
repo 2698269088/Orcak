@@ -1,5 +1,5 @@
 name: Orcak
-version: '1.11'
+version: '1.12'
 main: top.mcocet.orcak.Orcak
 api-version: '1.21'
 authors: [ MCOCET ]
@@ -35,6 +35,10 @@ commands:
     description: 临时封禁投票命令
     usage: /tdban <玩家名> [理由] 或 /tdban agree/disagree
     permission: orcak.command.tdban
+  fly:
+    description: 开启或关闭飞行
+    usage: /fly
+    permission: orcak.command.fly
 
 permissions:
   orcak.bypass.help:
@@ -105,6 +109,9 @@ permissions:
     default: op
   orcak.command.tdban:
     description: 允许使用临时封禁投票命令
+    default: true
+  orcak.command.fly:
+    description: 允许使用飞行命令（仍受 fly-command.enabled 配置控制）
     default: true
   orcak.admin.unban:
     description: 允许解封被投票封禁的玩家

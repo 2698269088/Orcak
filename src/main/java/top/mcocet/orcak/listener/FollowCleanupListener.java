@@ -22,7 +22,7 @@ public class FollowCleanupListener implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
         
-        // 如果该玩家正在跟随别人，停止跟随
-        orcakCommand.stopFollowingIfActive(player);
+        // 停止跟随，并清理该玩家的 Ground 任务和临时位置锁
+        orcakCommand.cleanupPlayerState(player);
     }
 }

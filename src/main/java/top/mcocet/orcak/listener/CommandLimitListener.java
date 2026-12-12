@@ -27,7 +27,7 @@ public class CommandLimitListener implements Listener {
     private final Map<UUID, CommandRecord> commandRecords = new ConcurrentHashMap<>();
 
     // 缓存监控命令列表
-    private Set<String> monitoredCommands = new HashSet<>();
+    private volatile Set<String> monitoredCommands = new HashSet<>();
 
     public CommandLimitListener(JavaPlugin plugin, ConfigManager configManager) {
         this.plugin = plugin;
@@ -52,7 +52,7 @@ public class CommandLimitListener implements Listener {
     /**
      * 监听命令执行事件
      */
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPlayerCommand(PlayerCommandPreprocessEvent event) {
         if (!configManager.getConfig().getBoolean("command-limit.enabled", false)) {
             return;
@@ -103,7 +103,8 @@ public class CommandLimitListener implements Listener {
         // 检查是否达到限制
         int executionCount = record.getCommandCount();
         if (executionCount >= maxExecutions) {
-            // 达到限制，执行踢出
+            // 达到限制时取消当前命令，并延迟踢出，避免当前命令继续执行
+            event.setCancelled(true);
             kickPlayer(playerId, player.getName());
         }
 

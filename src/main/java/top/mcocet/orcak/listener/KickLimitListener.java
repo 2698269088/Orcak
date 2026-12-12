@@ -126,11 +126,9 @@ public class KickLimitListener implements Listener {
         // 增加被Ban次数
         int banCount = banCountMap.compute(playerId, (k, v) -> v == null ? 1 : v + 1);
 
-        // 判断是否需要永久Ban
-        boolean isPermanent = false;
-        if (maxBansForPermanent > 0 && banCount >= maxBansForPermanent) {
-            isPermanent = true;
-        }
+        // 判断是否需要永久Ban：配置时长为0也必须是永久封禁
+        boolean isPermanent = banDurationMinutes <= 0
+            || (maxBansForPermanent > 0 && banCount >= maxBansForPermanent);
 
         // 计算解封时间（0表示永久Ban）
         long unbanTime = isPermanent ? 0 : System.currentTimeMillis() + (banDurationMinutes * 60 * 1000);

@@ -96,12 +96,11 @@ public class PotionLimitListener implements Listener {
             return;
         }
 
-        // 检查投掷者是否为管理员
-        if (event.getEntity() instanceof Player) {
-            Player player = (Player) event.getEntity();
-            if (shouldBypassForAdmins() && isAdmin(player)) {
-                return;
-            }
+        // 检查实际投掷者是否为管理员
+        Player shooter = event.getPotion().getShooter() instanceof Player
+            ? (Player) event.getPotion().getShooter() : null;
+        if (shouldBypassForAdmins() && isAdmin(shooter)) {
+            return;
         }
 
         // 检查药水效果
@@ -119,8 +118,7 @@ public class PotionLimitListener implements Listener {
                 else if (level > getMaxLevel()) reason = "等级超过限制";
                 else reason = "持续时间超过限制";
 
-                logBlocked(event.getEntity() instanceof Player ? (Player) event.getEntity() : null,
-                        type.getName(), level, duration, reason);
+                logBlocked(shooter, type.getName(), level, duration, reason);
                 break;
             }
         }

@@ -27,7 +27,7 @@ public class SQLiteDatabase implements Database {
             Class.forName("org.sqlite.JDBC");
             connection = DriverManager.getConnection("jdbc:sqlite:" + dbFile.getAbsolutePath());
 
-            try (Statement stmt = connection.createStatement()) {
+            try (Statement stmt = requireConnection().createStatement()) {
                 stmt.execute("PRAGMA journal_mode=WAL;");
                 stmt.execute("PRAGMA foreign_keys=ON;");
             }
@@ -37,6 +37,8 @@ public class SQLiteDatabase implements Database {
         } catch (Exception e) {
             plugin.getLogger().severe("SQLite数据库初始化失败: " + e.getMessage());
             e.printStackTrace();
+            close();
+            throw new DatabaseAccessException("SQLite数据库初始化失败", e);
         }
     }
 
@@ -76,7 +78,7 @@ public class SQLiteDatabase implements Database {
             );
             """;
 
-        try (Statement stmt = connection.createStatement()) {
+        try (Statement stmt = requireConnection().createStatement()) {
             stmt.execute(createStatsTable);
             stmt.execute(createIpTable);
             migrateColumns();
@@ -98,7 +100,7 @@ public class SQLiteDatabase implements Database {
         };
 
         for (String sql : columns) {
-            try (Statement stmt = connection.createStatement()) {
+            try (Statement stmt = requireConnection().createStatement()) {
                 stmt.execute(sql);
             } catch (SQLException e) {
                 // 列已存在，忽略错误
@@ -112,7 +114,7 @@ public class SQLiteDatabase implements Database {
             if (connection == null || connection.isClosed()) {
                 File dbFile = new File(plugin.getDataFolder(), "players.db");
                 connection = DriverManager.getConnection("jdbc:sqlite:" + dbFile.getAbsolutePath());
-                try (Statement stmt = connection.createStatement()) {
+                try (Statement stmt = requireConnection().createStatement()) {
                     stmt.execute("PRAGMA journal_mode=WAL;");
                     stmt.execute("PRAGMA foreign_keys=ON;");
                 }
@@ -122,6 +124,14 @@ public class SQLiteDatabase implements Database {
             plugin.getLogger().severe("获取数据库连接失败: " + e.getMessage());
             return null;
         }
+    }
+
+    private Connection requireConnection() {
+        Connection current = getConnection();
+        if (current == null) {
+            throw new DatabaseAccessException("SQLite 数据库连接不可用");
+        }
+        return current;
     }
 
     @Override
@@ -174,7 +184,7 @@ public class SQLiteDatabase implements Database {
                 updated_at = CURRENT_TIMESTAMP;
             """;
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, stats.getPlayerId().toString());
             pstmt.setString(2, stats.getPlayerName());
             pstmt.setLong(3, stats.getPlayTime());
@@ -194,6 +204,7 @@ public class SQLiteDatabase implements Database {
             pstmt.executeUpdate();
         } catch (SQLException e) {
             plugin.getLogger().severe("保存玩家数据失败: " + stats.getPlayerName() + " - " + e.getMessage());
+            throw new DatabaseAccessException("保存玩家数据失败: " + stats.getPlayerName(), e);
         }
     }
 
@@ -201,7 +212,7 @@ public class SQLiteDatabase implements Database {
     public PlayerStatsData loadPlayerStats(UUID playerId, String playerName) {
         String sql = "SELECT * FROM player_stats WHERE player_uuid = ?;";
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerId.toString());
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -210,9 +221,15 @@ public class SQLiteDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("加载玩家数据失败: " + playerName + " - " + e.getMessage());
+            throw new DatabaseAccessException("加载玩家数据失败: " + playerName, e);
         }
 
-        return new PlayerStatsData(playerId, playerName);
+        return null;
+    }
+
+    private PlayerStatsData loadOrCreatePlayerStats(UUID playerId, String playerName) {
+        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        return stats != null ? stats : new PlayerStatsData(playerId, playerName);
     }
 
     private PlayerStatsData extractPlayerStats(ResultSet rs, UUID playerId, String playerName) throws SQLException {
@@ -240,7 +257,7 @@ public class SQLiteDatabase implements Database {
 
     @Override
     public boolean updatePlayerStat(UUID playerId, String playerName, String field, long value) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         switch (field.toLowerCase()) {
             case "playtime": case "time": stats.setPlayTime(value); break;
             case "kills": case "kill": stats.setKills((int) value); break;
@@ -253,7 +270,7 @@ public class SQLiteDatabase implements Database {
 
     @Override
     public boolean setPlayerChatColor(UUID playerId, String playerName, String nameColor, String messageColor) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         if (nameColor != null) stats.setNameColor(nameColor);
         if (messageColor != null) stats.setMessageColor(messageColor);
         savePlayerStats(stats);
@@ -262,7 +279,7 @@ public class SQLiteDatabase implements Database {
 
     @Override
     public boolean mutePlayer(UUID playerId, String playerName) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setMuted(true);
         savePlayerStats(stats);
         return true;
@@ -270,7 +287,7 @@ public class SQLiteDatabase implements Database {
 
     @Override
     public boolean unmutePlayer(UUID playerId, String playerName) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setMuted(false);
         savePlayerStats(stats);
         return true;
@@ -279,7 +296,7 @@ public class SQLiteDatabase implements Database {
     @Override
     public boolean isPlayerMuted(UUID playerId) {
         String sql = "SELECT is_muted FROM player_stats WHERE player_uuid = ?;";
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerId.toString());
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -288,13 +305,14 @@ public class SQLiteDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("查询禁言状态失败: " + e.getMessage());
+            throw new DatabaseAccessException("查询禁言状态失败", e);
         }
         return false;
     }
 
     @Override
     public boolean setPlayerTitle(UUID playerId, String playerName, String title) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setTitle(title);
         savePlayerStats(stats);
         return true;
@@ -302,7 +320,7 @@ public class SQLiteDatabase implements Database {
 
     @Override
     public boolean lockPlayerTitle(UUID playerId, String playerName) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setTitleLocked(true);
         savePlayerStats(stats);
         return true;
@@ -310,7 +328,7 @@ public class SQLiteDatabase implements Database {
 
     @Override
     public boolean unlockPlayerTitle(UUID playerId, String playerName) {
-        PlayerStatsData stats = loadPlayerStats(playerId, playerName);
+        PlayerStatsData stats = loadOrCreatePlayerStats(playerId, playerName);
         stats.setTitleLocked(false);
         savePlayerStats(stats);
         return true;
@@ -319,7 +337,7 @@ public class SQLiteDatabase implements Database {
     @Override
     public boolean isPlayerTitleLocked(UUID playerId) {
         String sql = "SELECT title_locked FROM player_stats WHERE player_uuid = ?;";
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerId.toString());
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -328,6 +346,7 @@ public class SQLiteDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("查询称号锁定状态失败: " + e.getMessage());
+            throw new DatabaseAccessException("查询称号锁定状态失败", e);
         }
         return false;
     }
@@ -335,7 +354,7 @@ public class SQLiteDatabase implements Database {
     @Override
     public String getPlayerTitle(UUID playerId) {
         String sql = "SELECT title FROM player_stats WHERE player_uuid = ?;";
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerId.toString());
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -344,6 +363,7 @@ public class SQLiteDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("查询称号失败: " + e.getMessage());
+            throw new DatabaseAccessException("查询称号失败", e);
         }
         return "";
     }
@@ -353,7 +373,7 @@ public class SQLiteDatabase implements Database {
         List<Map<String, Object>> players = new ArrayList<>();
         String sql = "SELECT player_uuid, player_name, ip_address, first_ip, first_login_time, last_login_time, login_count FROM player_ips ORDER BY first_login_time DESC;";
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql);
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql);
              ResultSet rs = pstmt.executeQuery()) {
             while (rs.next()) {
                 Map<String, Object> player = new HashMap<>();
@@ -375,7 +395,7 @@ public class SQLiteDatabase implements Database {
     @Override
     public Map<String, Object> getPlayerIpInfo(String playerName) {
         String sql = "SELECT * FROM player_ips WHERE player_name = ?;";
-        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql)) {
             pstmt.setString(1, playerName);
             try (ResultSet rs = pstmt.executeQuery()) {
                 if (rs.next()) {
@@ -408,7 +428,7 @@ public class SQLiteDatabase implements Database {
             ORDER BY s.created_at DESC;
             """;
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql);
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql);
              ResultSet rs = pstmt.executeQuery()) {
             while (rs.next()) {
                 Map<String, Object> player = new HashMap<>();
@@ -439,7 +459,7 @@ public class SQLiteDatabase implements Database {
         List<PlayerStatsData> list = new ArrayList<>();
         String sql = "SELECT * FROM player_stats;";
 
-        try (PreparedStatement pstmt = connection.prepareStatement(sql);
+        try (PreparedStatement pstmt = requireConnection().prepareStatement(sql);
              ResultSet rs = pstmt.executeQuery()) {
             while (rs.next()) {
                 UUID uuid = UUID.fromString(rs.getString("player_uuid"));
@@ -449,6 +469,7 @@ public class SQLiteDatabase implements Database {
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("导出玩家数据失败: " + e.getMessage());
+            throw new DatabaseAccessException("导出玩家数据失败", e);
         }
         return list;
     }
@@ -457,8 +478,12 @@ public class SQLiteDatabase implements Database {
     public int importPlayerStats(List<PlayerStatsData> statsList) {
         int count = 0;
         for (PlayerStatsData stats : statsList) {
-            savePlayerStats(stats);
-            count++;
+            try {
+                savePlayerStats(stats);
+                count++;
+            } catch (DatabaseAccessException e) {
+                plugin.getLogger().severe("导入玩家数据失败: " + stats.getPlayerName() + " - " + e.getMessage());
+            }
         }
         return count;
     }
@@ -469,11 +494,11 @@ public class SQLiteDatabase implements Database {
         String deleteIps = "DELETE FROM player_ips WHERE player_uuid = ?;";
 
         try {
-            try (PreparedStatement pstmt = connection.prepareStatement(deleteStats)) {
+            try (PreparedStatement pstmt = requireConnection().prepareStatement(deleteStats)) {
                 pstmt.setString(1, playerId.toString());
                 pstmt.executeUpdate();
             }
-            try (PreparedStatement pstmt = connection.prepareStatement(deleteIps)) {
+            try (PreparedStatement pstmt = requireConnection().prepareStatement(deleteIps)) {
                 pstmt.setString(1, playerId.toString());
                 pstmt.executeUpdate();
             }
