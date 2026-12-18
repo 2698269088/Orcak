@@ -4,7 +4,7 @@
   <groupId>top.mcocet</groupId>
   <artifactId>Orcak</artifactId>
   <name>Orcak</name>
-  <version>1.12</version>
+  <version>1.13</version>
   <build>
     <defaultGoal>clean package</defaultGoal>
     <resources>

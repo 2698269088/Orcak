@@ -24,6 +24,8 @@ public class PlayerStatsData {
     private double lockedZ;
     private String title;
     private boolean titleLocked;
+    private boolean gameModeLocked;
+    private String lockedGameMode;
 
     public PlayerStatsData(UUID playerId, String playerName) {
         this.playerId = playerId;
@@ -42,6 +44,8 @@ public class PlayerStatsData {
         this.lockedZ = 0.0;
         this.title = "";
         this.titleLocked = false;
+        this.gameModeLocked = false;
+        this.lockedGameMode = "";
     }
 
     // Getters and Setters
@@ -75,4 +79,8 @@ public class PlayerStatsData {
     public void setTitle(String title) { this.title = title != null ? title : ""; }
     public boolean isTitleLocked() { return titleLocked; }
     public void setTitleLocked(boolean titleLocked) { this.titleLocked = titleLocked; }
+    public boolean isGameModeLocked() { return gameModeLocked; }
+    public void setGameModeLocked(boolean gameModeLocked) { this.gameModeLocked = gameModeLocked; }
+    public String getLockedGameMode() { return lockedGameMode; }
+    public void setLockedGameMode(String lockedGameMode) { this.lockedGameMode = lockedGameMode != null ? lockedGameMode : ""; }
 }

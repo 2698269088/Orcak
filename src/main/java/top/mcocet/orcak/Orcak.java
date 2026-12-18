@@ -2,6 +2,7 @@ package top.mcocet.orcak;
 
 import org.bukkit.plugin.java.JavaPlugin;
 import top.mcocet.orcak.command.*;
+import top.mcocet.orcak.command.OrcakCommand.OrcakCommand;
 import top.mcocet.orcak.gui.GuiListener;
 import top.mcocet.orcak.gui.OrcakGuiManager;
 import top.mcocet.orcak.listener.*;
@@ -21,11 +22,17 @@ public final class Orcak extends JavaPlugin {
     private OrcakCommand orcakCommand;
     private CommandLimitListener commandLimitListener;
     private ItemLimitListener itemLimitListener;
+    private ChunkEntityLimitListener chunkEntityLimitListener;
+    private ChunkItemLimitListener chunkItemLimitListener;
     private CustomHelpCommand customHelpCommand;
+    private VanishManager vanishManager;
 
 
     // 存储被锁定位置的玩家及其锁定位置
     private final java.util.Map<java.util.UUID, org.bukkit.Location> lockedPositions = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // 存储被锁定游戏模式的玩家及其锁定模式
+    private final java.util.Map<java.util.UUID, org.bukkit.GameMode> lockedGameModes = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
     public void onEnable() {
@@ -34,6 +41,9 @@ public final class Orcak extends JavaPlugin {
 
         // 创建help.txt文件（如果不存在）
         configManager.createHelpFile();
+
+        // 初始化隐身状态管理器
+        vanishManager = new VanishManager(this);
 
         // 初始化临时封禁投票管理器
         tempBanManager = new TempBanManager(this);
@@ -58,13 +68,15 @@ public final class Orcak extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new ChatColorListener(this, databaseManager), this);
 
         // 注册区块实体限制监听器
-        getServer().getPluginManager().registerEvents(new ChunkEntityLimitListener(this, configManager), this);
+        chunkEntityLimitListener = new ChunkEntityLimitListener(this, configManager);
+        getServer().getPluginManager().registerEvents(chunkEntityLimitListener, this);
 
         // 注册聊天频率限制监听器
         getServer().getPluginManager().registerEvents(new ChatRateLimitListener(this, configManager, databaseManager), this);
 
         // 注册区块凋落物限制监听器
-        getServer().getPluginManager().registerEvents(new ChunkItemLimitListener(this, configManager), this);
+        chunkItemLimitListener = new ChunkItemLimitListener(this, configManager);
+        getServer().getPluginManager().registerEvents(chunkItemLimitListener, this);
 
         // 注册玩家伤害限制监听器
         getServer().getPluginManager().registerEvents(new DamageLimitListener(this, configManager), this);
@@ -152,8 +164,15 @@ public final class Orcak extends JavaPlugin {
         scoreboardManager.startUpdater();
         getServer().getPluginManager().registerEvents(new ScoreboardJoinListener(this), this);
 
+        // 注册背包/末影箱界面监听（命令入口为 /orcak invsee、/orcak ec）
+        getServer().getPluginManager().registerEvents(new ContainerViewListener(this), this);
+
+        // 注册隐身相关事件监听（命令入口为 /orcak vanish）
+        getServer().getPluginManager().registerEvents(new VanishListener(this), this);
+
         // 从数据库加载位置锁定信息
         loadPositionLocks();
+        loadGameModeLocks();
 
         getLogger().info("Orcak插件已启用！");
     }
@@ -216,6 +235,12 @@ public final class Orcak extends JavaPlugin {
         }
         if (itemLimitListener != null) {
             itemLimitListener.reloadLimits();
+        }
+        if (chunkEntityLimitListener != null) {
+            chunkEntityLimitListener.restartCheckTask();
+        }
+        if (chunkItemLimitListener != null) {
+            chunkItemLimitListener.restartCheckTask();
         }
         if (customHelpCommand != null) {
             customHelpCommand.reloadConfig();
@@ -381,6 +406,95 @@ public final class Orcak extends JavaPlugin {
         }
     }
 
+    /**
+     * 锁定玩家的游戏模式
+     */
+    public void lockPlayerGameMode(org.bukkit.entity.Player player, org.bukkit.GameMode gameMode) {
+        lockedGameModes.put(player.getUniqueId(), gameMode);
+
+        PlayerStats stats = getOrLoadPlayerStats(player.getUniqueId(), player.getName());
+        if (stats != null) {
+            stats.setGameModeLocked(true);
+            stats.setLockedGameMode(gameMode.name());
+            databaseManager.savePlayerStats(stats);
+        }
+    }
+
+    /**
+     * 解锁玩家的游戏模式
+     */
+    public void unlockPlayerGameMode(org.bukkit.entity.Player player) {
+        lockedGameModes.remove(player.getUniqueId());
+
+        PlayerStats stats = getOrLoadPlayerStats(player.getUniqueId(), player.getName());
+        if (stats != null) {
+            stats.setGameModeLocked(false);
+            stats.setLockedGameMode("");
+            databaseManager.savePlayerStats(stats);
+        }
+    }
+
+    /**
+     * 检查玩家游戏模式是否被锁定
+     */
+    public boolean isPlayerGameModeLocked(org.bukkit.entity.Player player) {
+        if (lockedGameModes.containsKey(player.getUniqueId())) {
+            return true;
+        }
+        PlayerStats stats = databaseManager.getPlayerStats(player.getUniqueId());
+        return stats != null && stats.isGameModeLocked();
+    }
+
+    /**
+     * 获取玩家被锁定的游戏模式，未锁定或模式无效时返回 null
+     */
+    public org.bukkit.GameMode getLockedGameMode(org.bukkit.entity.Player player) {
+        org.bukkit.GameMode memoryMode = lockedGameModes.get(player.getUniqueId());
+        if (memoryMode != null) {
+            return memoryMode;
+        }
+        PlayerStats stats = databaseManager.getPlayerStats(player.getUniqueId());
+        if (stats != null && stats.isGameModeLocked() && stats.getLockedGameMode() != null
+            && !stats.getLockedGameMode().isEmpty()) {
+            try {
+                org.bukkit.GameMode mode = org.bukkit.GameMode.valueOf(stats.getLockedGameMode());
+                lockedGameModes.put(player.getUniqueId(), mode);
+                return mode;
+            } catch (IllegalArgumentException e) {
+                getLogger().warning("玩家 " + player.getName() + " 的锁定游戏模式无效: " + stats.getLockedGameMode() + "，已清除该无效锁");
+                stats.setGameModeLocked(false);
+                stats.setLockedGameMode("");
+                databaseManager.savePlayerStats(stats);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 从数据库加载在线玩家的游戏模式锁
+     */
+    public void loadGameModeLocks() {
+        for (org.bukkit.entity.Player player : getServer().getOnlinePlayers()) {
+            PlayerStats stats = databaseManager.getPlayerStats(player.getUniqueId());
+            if (stats != null && stats.isGameModeLocked() && stats.getLockedGameMode() != null
+                && !stats.getLockedGameMode().isEmpty()) {
+                try {
+                    lockedGameModes.put(player.getUniqueId(), org.bukkit.GameMode.valueOf(stats.getLockedGameMode()));
+                } catch (IllegalArgumentException e) {
+                    getLogger().warning("玩家 " + player.getName() + " 的锁定游戏模式无效: " + stats.getLockedGameMode());
+                }
+            }
+        }
+    }
+
+    private PlayerStats getOrLoadPlayerStats(java.util.UUID playerId, String playerName) {
+        PlayerStats stats = databaseManager.getPlayerStats(playerId);
+        if (stats == null) {
+            stats = databaseManager.loadPlayerStats(playerId, playerName);
+        }
+        return stats;
+    }
+
     public BannedItemsManager getBannedItemsManager() {
         return bannedItemsManager;
     }
@@ -418,5 +532,9 @@ public final class Orcak extends JavaPlugin {
      */
     public DatabaseManager getDatabaseManager() {
         return databaseManager;
+    }
+
+    public VanishManager getVanishManager() {
+        return vanishManager;
     }
 }

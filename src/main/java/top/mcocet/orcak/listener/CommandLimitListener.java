@@ -8,7 +8,6 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.permissions.Permission;
 import top.mcocet.orcak.Orcak;
 import top.mcocet.orcak.util.ConfigManager;
 import java.util.*;
@@ -108,7 +107,7 @@ public class CommandLimitListener implements Listener {
             kickPlayer(playerId, player.getName());
         }
 
-        plugin.getLogger().info("玩家 " + player.getName() + " 执行命令: /" + commandName + ", 当前累计次数: " + executionCount + "/" + maxExecutions);
+        plugin.getLogger().fine("玩家 " + player.getName() + " 执行命令: /" + commandName + ", 当前累计次数: " + executionCount + "/" + maxExecutions);
     }
 
     /**
@@ -121,16 +120,12 @@ public class CommandLimitListener implements Listener {
         }
 
         // 检查是否有 orcak.admin 权限
-        if (player.hasPermission(new Permission("orcak.admin"))) {
+        if (player.hasPermission("orcak.admin")) {
             return true;
         }
 
         // 检查是否有 bukkit.command 相关权限（管理员通常有）
-        if (player.hasPermission(new Permission("bukkit.command"))) {
-            return true;
-        }
-
-        return false;
+        return player.hasPermission("bukkit.command");
     }
 
     /**

@@ -1,11 +1,12 @@
 name: Orcak
-version: '1.12'
+version: '1.13'
 main: top.mcocet.orcak.Orcak
 api-version: '1.21'
 authors: [ MCOCET ]
 description: 一个综合性的 Minecraft 生存服务器管理插件
 website: https://home.mcocet.top
 folia-supported: true
+softdepend: [CMI]
 
 commands:
   stat:
@@ -24,8 +25,7 @@ commands:
     usage: /k
   orcak:
     description: Orcak 插件管理命令
-    usage: /orcak <sync|set|color|mute|unmute|muteall|say|follow|gamemode|reload|list|listall|info|crash|lockpos|unlockpos|addbanned|removebanned|listbanned|fill|migrate|delete|gui|title|ground|help>
-    permission: orcak.admin
+    usage: /orcak <sync|set|color|mute|unmute|muteall|say|follow|gamemode|reload|list|listall|info|crash|lockpos|unlockpos|addbanned|removebanned|listbanned|fill|migrate|delete|gui|title|vanish|invsee|ec|unban|adjustban|ground|help>
   ctitle:
     description: 称号系统命令
     usage: /ctitle <set|clear|list|admin>
@@ -118,4 +118,31 @@ permissions:
     default: op
   orcak.admin.adjustban:
     description: 允许调整封禁时间
+    default: op
+  orcak.chat.bypass:
+    description: 允许绕过聊天频率限制
+    default: op
+  orcak.damage.bypass:
+    description: 允许绕过玩家伤害限制
+    default: op
+  orcak.potion.bypass:
+    description: 允许绕过药水效果限制
+    default: op
+  orcak.attackrate.bypass:
+    description: 允许绕过攻击频率限制
+    default: op
+  orcak.command.vanish:
+    description: 允许切换隐身状态
+    default: op
+  orcak.vanish.see:
+    description: 允许看到隐身状态的玩家
+    default: op
+  orcak.command.ec:
+    description: 允许打开自己的末影箱
+    default: true
+  orcak.admin.enderchest:
+    description: 允许查看并管理其他玩家的末影箱
+    default: op
+  orcak.admin.invsee:
+    description: 允许查看并管理玩家背包
     default: op

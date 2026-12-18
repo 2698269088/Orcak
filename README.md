@@ -516,7 +516,7 @@ damage-limit:
 mvn clean package
 ```
 
-编译后的 JAR 文件位于 `target/Orcak-1.4.jar`
+编译后的 JAR 文件位于 `target/Orcak-1.13.jar`
 
 ### 依赖项
 - **Paper API** 1.21.4-R0.1-SNAPSHOT

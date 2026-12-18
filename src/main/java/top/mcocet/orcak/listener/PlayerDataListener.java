@@ -3,7 +3,6 @@ package top.mcocet.orcak.listener;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import top.mcocet.orcak.util.DatabaseManager;
@@ -84,21 +83,6 @@ public class PlayerDataListener implements Listener {
             ((org.bukkit.scheduler.BukkitTask) task).cancel();
         } else if (task instanceof io.papermc.paper.threadedregions.scheduler.ScheduledTask) {
             ((io.papermc.paper.threadedregions.scheduler.ScheduledTask) task).cancel();
-        }
-    }
-    
-    /**
-     * 实体受到伤害（用于统计击杀）
-     */
-    @EventHandler
-    public void onEntityDamage(EntityDamageByEntityEvent event) {
-        // 检查是否是玩家击杀玩家
-        if (event.getDamager() instanceof Player && event.getEntity() instanceof Player) {
-            Player damager = (Player) event.getDamager();
-            Player victim = (Player) event.getEntity();
-            
-            // 如果伤害足以致命，记录击杀（实际死亡在PlayerDeathEvent中处理更准确）
-            // 这里先不处理，等待死亡事件
         }
     }
     

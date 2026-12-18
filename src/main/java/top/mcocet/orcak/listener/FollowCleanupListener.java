@@ -4,7 +4,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
-import top.mcocet.orcak.command.OrcakCommand;
+import top.mcocet.orcak.command.OrcakCommand.OrcakCommand;
 
 /**
  * 跟随功能清理监听器

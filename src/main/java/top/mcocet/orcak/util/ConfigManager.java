@@ -117,15 +117,32 @@ public class ConfigManager {
     }
     
     /**
-     * 创建command目录和help.txt文件
+     * 解析配置文件中的帮助文件路径，并限制在插件数据目录内
+     */
+    private File resolveHelpFile() {
+        String relative = getConfig().getString("help-file-path", "command/help.txt");
+        if (relative == null || relative.isBlank()) {
+            relative = "command/help.txt";
+        }
+        File base = plugin.getDataFolder().toPath().toAbsolutePath().normalize().toFile();
+        File resolved = new File(base, relative).toPath().toAbsolutePath().normalize().toFile();
+        if (!resolved.toPath().startsWith(base.toPath())) {
+            plugin.getLogger().warning("help-file-path 指向插件数据目录之外，已回退为 command/help.txt");
+            resolved = new File(base, "command/help.txt");
+        }
+        return resolved;
+    }
+
+    /**
+     * 创建帮助文件（路径由 help-file-path 配置决定）
      */
     public void createHelpFile() {
-        File commandDir = new File(plugin.getDataFolder(), "command");
-        if (!commandDir.exists()) {
-            commandDir.mkdirs();
+        File helpFile = resolveHelpFile();
+        File parent = helpFile.getParentFile();
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs();
         }
-        
-        File helpFile = new File(commandDir, "help.txt");
+
         if (!helpFile.exists()) {
             try {
                 helpFile.createNewFile();
@@ -147,7 +164,7 @@ public class ConfigManager {
      * 读取help.txt文件内容（线程安全）
      */
     public String getHelpContent() {
-        File helpFile = new File(plugin.getDataFolder(), "command/help.txt");
+        File helpFile = resolveHelpFile();
         if (!helpFile.exists()) {
             createHelpFile();
         }

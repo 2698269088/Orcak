@@ -40,32 +40,6 @@ public interface Database {
 
     PlayerStatsData loadPlayerStats(UUID playerId, String playerName);
 
-    boolean updatePlayerStat(UUID playerId, String playerName, String field, long value);
-
-    // ==================== 聊天颜色 ====================
-
-    boolean setPlayerChatColor(UUID playerId, String playerName, String nameColor, String messageColor);
-
-    // ==================== 禁言管理 ====================
-
-    boolean mutePlayer(UUID playerId, String playerName);
-
-    boolean unmutePlayer(UUID playerId, String playerName);
-
-    boolean isPlayerMuted(UUID playerId);
-
-    // ==================== 称号管理 ====================
-
-    boolean setPlayerTitle(UUID playerId, String playerName, String title);
-
-    boolean lockPlayerTitle(UUID playerId, String playerName);
-
-    boolean unlockPlayerTitle(UUID playerId, String playerName);
-
-    boolean isPlayerTitleLocked(UUID playerId);
-
-    String getPlayerTitle(UUID playerId);
-
     // ==================== 查询操作 ====================
 
     List<Map<String, Object>> getAllPlayers();
@@ -95,4 +69,17 @@ public interface Database {
      * 检查数据库连接是否健康
      */
     boolean isHealthy();
+
+    /**
+     * 心跳检测：校验连接并在必要时重建
+     */
+    boolean ping();
+
+    // ==================== IP 记录 ====================
+
+    boolean isPlayerRegistered(String playerUuid);
+
+    int getRegistrationCountByIp(String ip);
+
+    void updatePlayerIpRecord(String playerUuid, String playerName, String ip);
 }

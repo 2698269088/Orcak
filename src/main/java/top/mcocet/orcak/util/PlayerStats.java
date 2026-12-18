@@ -6,20 +6,22 @@ public class PlayerStats {
     
     private final UUID playerId;
     private final String playerName;
-    private long playTime; // 游玩时间（秒）
-    private long lastLoginTime; // 上次登录时间（时间戳）
-    private int kills; // 击杀数量
-    private int deaths; // 被击杀数量
-    private String nameColor; // 玩家名字颜色
-    private String messageColor; // 聊天消息颜色
-    private boolean isMuted; // 是否被禁言
-    private boolean isPosLocked; // 是否锁定位置
-    private String lockedWorld; // 锁定的世界
-    private double lockedX; // 锁定的X坐标
-    private double lockedY; // 锁定的Y坐标
-    private double lockedZ; // 锁定的Z坐标
-    private String title; // 玩家称号
-    private boolean titleLocked; // 称号是否被锁定
+    private volatile long playTime; // 游玩时间（秒）
+    private volatile long lastLoginTime; // 上次登录时间（时间戳）
+    private volatile int kills; // 击杀数量
+    private volatile int deaths; // 被击杀数量
+    private volatile String nameColor; // 玩家名字颜色
+    private volatile String messageColor; // 聊天消息颜色
+    private volatile boolean isMuted; // 是否被禁言
+    private volatile boolean isPosLocked; // 是否锁定位置
+    private volatile String lockedWorld; // 锁定的世界
+    private volatile double lockedX; // 锁定的X坐标
+    private volatile double lockedY; // 锁定的Y坐标
+    private volatile double lockedZ; // 锁定的Z坐标
+    private volatile String title; // 玩家称号
+    private volatile boolean titleLocked; // 称号是否被锁定
+    private volatile boolean gameModeLocked; // 游戏模式是否被锁定
+    private volatile String lockedGameMode; // 锁定的游戏模式（GameMode 名称）
     
     public PlayerStats(UUID playerId, String playerName) {
         this.playerId = playerId;
@@ -38,6 +40,8 @@ public class PlayerStats {
         this.lockedZ = 0.0;
         this.title = ""; // 默认无称号
         this.titleLocked = false; // 默认不锁定称号
+        this.gameModeLocked = false;
+        this.lockedGameMode = "";
     }
     
     public PlayerStats(UUID playerId, String playerName, long playTime, long lastLoginTime, int kills, int deaths) {
@@ -57,6 +61,8 @@ public class PlayerStats {
         this.lockedZ = 0.0;
         this.title = "";
         this.titleLocked = false;
+        this.gameModeLocked = false;
+        this.lockedGameMode = "";
     }
     
     public PlayerStats(UUID playerId, String playerName, long playTime, long lastLoginTime, int kills, int deaths, String nameColor, String messageColor) {
@@ -76,6 +82,8 @@ public class PlayerStats {
         this.lockedZ = 0.0;
         this.title = "";
         this.titleLocked = false;
+        this.gameModeLocked = false;
+        this.lockedGameMode = "";
     }
     
     public PlayerStats(UUID playerId, String playerName, long playTime, long lastLoginTime, int kills, int deaths, String nameColor, String messageColor, boolean isMuted) {
@@ -95,6 +103,8 @@ public class PlayerStats {
         this.lockedZ = 0.0;
         this.title = "";
         this.titleLocked = false;
+        this.gameModeLocked = false;
+        this.lockedGameMode = "";
     }
     
     // Getters and Setters
@@ -228,6 +238,22 @@ public class PlayerStats {
     
     public void setTitleLocked(boolean titleLocked) {
         this.titleLocked = titleLocked;
+    }
+    
+    public boolean isGameModeLocked() {
+        return gameModeLocked;
+    }
+    
+    public void setGameModeLocked(boolean gameModeLocked) {
+        this.gameModeLocked = gameModeLocked;
+    }
+    
+    public String getLockedGameMode() {
+        return lockedGameMode;
+    }
+    
+    public void setLockedGameMode(String lockedGameMode) {
+        this.lockedGameMode = lockedGameMode != null ? lockedGameMode : "";
     }
     
     @Override

@@ -1,19 +1,30 @@
 package top.mcocet.orcak.util;
 
+import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+import top.mcocet.orcak.Orcak;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.*;
 import java.io.FileReader;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
+import org.json.simple.JSONArray;
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
-import top.mcocet.orcak.util.PlayerStats;
 import top.mcocet.orcak.database.Database;
 import top.mcocet.orcak.database.DatabaseFactory;
 import top.mcocet.orcak.database.PlayerStatsData;
@@ -28,12 +39,46 @@ public class DatabaseManager {
     private Database database;
     private final Map<UUID, PlayerStats> playerStatsCache;
     private final Map<UUID, Long> playerLoginTimes; // 记录玩家登录时间
+    private static final long KEEP_ALIVE_INTERVAL_MINUTES = 5L;
+    private static final String BACKUP_FOLDER = "backup";
+    private static final String BACKUP_FILE_NAME = "pending-player-saves.json";
+    private Object keepAliveTask;
+    // 保存失败待恢复的数据，key=玩家UUID；写入备份文件并保留到成功写入数据库
+    private final Map<UUID, PlayerStatsData> pendingSaves = new LinkedHashMap<>();
     
     public DatabaseManager(JavaPlugin plugin) {
         this.plugin = plugin;
         this.playerStatsCache = new ConcurrentHashMap<>();
         this.playerLoginTimes = new ConcurrentHashMap<>();
         initializeDatabase();
+        restorePendingSaves();
+        startKeepAlive();
+    }
+
+    /**
+     * 定时心跳：避免 MySQL 因 wait_timeout 断开空闲连接，
+     * 连接失效时由数据库层自动重建
+     */
+    private void startKeepAlive() {
+        if (plugin instanceof Orcak && ((Orcak) plugin).isFolia()) {
+            keepAliveTask = Bukkit.getAsyncScheduler().runAtFixedRate(plugin,
+                task -> database.ping(),
+                KEEP_ALIVE_INTERVAL_MINUTES, KEEP_ALIVE_INTERVAL_MINUTES, TimeUnit.MINUTES);
+        } else {
+            long periodTicks = KEEP_ALIVE_INTERVAL_MINUTES * 60L * 20L;
+            keepAliveTask = Bukkit.getScheduler().runTaskTimerAsynchronously(
+                plugin, () -> database.ping(), periodTicks, periodTicks);
+        }
+    }
+
+    private void cancelKeepAlive() {
+        Object task = keepAliveTask;
+        keepAliveTask = null;
+        if (task instanceof BukkitTask) {
+            ((BukkitTask) task).cancel();
+        } else if (task instanceof io.papermc.paper.threadedregions.scheduler.ScheduledTask) {
+            ((io.papermc.paper.threadedregions.scheduler.ScheduledTask) task).cancel();
+        }
     }
     
     /**
@@ -77,9 +122,235 @@ public class DatabaseManager {
     }
     
     /**
-     * 保存或更新玩家统计数据
+     * 保存或更新玩家统计数据；写入数据库失败时转存到 JSON 备份文件，等待下次启动恢复
      */
     public synchronized void savePlayerStats(PlayerStats stats) {
+        PlayerStatsData data = toData(stats);
+        try {
+            database.savePlayerStats(data);
+        } catch (RuntimeException e) {
+            playerStatsCache.put(stats.getPlayerId(), stats);
+            if (backupFailedSave(data)) {
+                plugin.getLogger().warning("玩家 " + stats.getPlayerName()
+                    + " 的数据保存失败，已写入备份文件 " + getBackupFilePath()
+                    + "，将在下次启动时自动恢复");
+                return;
+            }
+            throw e;
+        }
+        playerStatsCache.put(stats.getPlayerId(), stats);
+        // 数据已成功落库，移除该玩家之前遗留的备份条目
+        if (pendingSaves.remove(stats.getPlayerId()) != null) {
+            saveBackupFile();
+        }
+    }
+
+    private File getBackupFile() {
+        return new File(new File(plugin.getDataFolder(), BACKUP_FOLDER), BACKUP_FILE_NAME);
+    }
+
+    private String getBackupFilePath() {
+        return getBackupFile().getPath();
+    }
+
+    /**
+     * 记录一次保存失败的数据并立即写入备份文件
+     * @return 备份文件是否写入成功
+     */
+    private synchronized boolean backupFailedSave(PlayerStatsData data) {
+        pendingSaves.put(data.getPlayerId(), data);
+        return saveBackupFile();
+    }
+
+    /**
+     * 将待恢复数据以 JSON 原子写入备份文件；全部恢复后删除备份文件
+     */
+    private synchronized boolean saveBackupFile() {
+        File file = getBackupFile();
+        try {
+            if (pendingSaves.isEmpty()) {
+                if (file.exists() && !file.delete()) {
+                    plugin.getLogger().warning("删除已恢复完毕的备份文件失败: " + file.getPath());
+                }
+                return true;
+            }
+
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IOException("无法创建备份目录: " + parent.getPath());
+            }
+
+            JSONArray array = new JSONArray();
+            for (PlayerStatsData data : pendingSaves.values()) {
+                array.add(toJson(data));
+            }
+
+            Path target = file.toPath();
+            Path temp = target.resolveSibling(file.getName() + ".tmp");
+            Files.write(temp, array.toJSONString().getBytes(StandardCharsets.UTF_8));
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            return true;
+        } catch (Exception e) {
+            plugin.getLogger().severe("写入玩家数据备份文件失败: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 从备份文件加载待恢复数据，并尝试写入数据库；未能恢复的条目继续保留在备份文件中
+     */
+    private synchronized void restorePendingSaves() {
+        File file = getBackupFile();
+        if (!file.exists()) {
+            return;
+        }
+
+        try {
+            String content = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            if (content.trim().isEmpty()) {
+                return;
+            }
+            Object parsed = new JSONParser().parse(content);
+            if (!(parsed instanceof JSONArray)) {
+                throw new IOException("备份文件格式不是 JSON 数组");
+            }
+            JSONArray array = (JSONArray) parsed;
+            for (Object item : array) {
+                if (!(item instanceof JSONObject)) {
+                    plugin.getLogger().warning("备份文件中存在无效条目，已忽略");
+                    continue;
+                }
+                try {
+                    PlayerStatsData data = fromJson((JSONObject) item);
+                    if (data != null) {
+                        pendingSaves.put(data.getPlayerId(), data);
+                    }
+                } catch (Exception e) {
+                    plugin.getLogger().warning("解析备份文件条目失败，已忽略: " + e.getMessage());
+                }
+            }
+        } catch (Exception e) {
+            File corrupt = new File(file.getParentFile(), file.getName() + ".corrupt-" + System.currentTimeMillis());
+            try {
+                Files.move(file.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                plugin.getLogger().severe("读取玩家数据备份文件失败，原文件已重命名保留为: "
+                    + corrupt.getPath() + " - " + e.getMessage());
+            } catch (IOException moveError) {
+                plugin.getLogger().severe("读取玩家数据备份文件失败且无法移动损坏文件: "
+                    + file.getPath() + " - " + e.getMessage());
+            }
+            return;
+        }
+
+        if (pendingSaves.isEmpty()) {
+            saveBackupFile();
+            return;
+        }
+
+        int restored = 0;
+        for (UUID playerId : new ArrayList<>(pendingSaves.keySet())) {
+            PlayerStatsData data = pendingSaves.get(playerId);
+            try {
+                database.savePlayerStats(data);
+                pendingSaves.remove(playerId);
+                restored++;
+            } catch (RuntimeException e) {
+                plugin.getLogger().severe("恢复玩家备份数据失败: " + data.getPlayerName() + " - " + e.getMessage());
+            }
+        }
+
+        saveBackupFile();
+        if (restored > 0) {
+            plugin.getLogger().info("已从备份文件恢复 " + restored + " 条玩家数据");
+        }
+        if (!pendingSaves.isEmpty()) {
+            plugin.getLogger().warning("仍有 " + pendingSaves.size() + " 条玩家数据未能恢复，已保留在备份文件 "
+                + getBackupFilePath() + " 中");
+        }
+    }
+
+    private static JSONObject toJson(PlayerStatsData data) {
+        JSONObject obj = new JSONObject();
+        obj.put("player_uuid", data.getPlayerId().toString());
+        obj.put("player_name", data.getPlayerName());
+        obj.put("play_time", data.getPlayTime());
+        obj.put("last_login_time", data.getLastLoginTime());
+        obj.put("kills", data.getKills());
+        obj.put("deaths", data.getDeaths());
+        obj.put("name_color", data.getNameColor());
+        obj.put("message_color", data.getMessageColor());
+        obj.put("is_muted", data.isMuted());
+        obj.put("is_pos_locked", data.isPosLocked());
+        obj.put("locked_world", data.getLockedWorld());
+        obj.put("locked_x", data.getLockedX());
+        obj.put("locked_y", data.getLockedY());
+        obj.put("locked_z", data.getLockedZ());
+        obj.put("title", data.getTitle());
+        obj.put("title_locked", data.isTitleLocked());
+        obj.put("is_gamemode_locked", data.isGameModeLocked());
+        obj.put("locked_gamemode", data.getLockedGameMode());
+        obj.put("backup_time", System.currentTimeMillis());
+        return obj;
+    }
+
+    private static PlayerStatsData fromJson(JSONObject obj) {
+        Object uuidValue = obj.get("player_uuid");
+        if (uuidValue == null) {
+            return null;
+        }
+        UUID playerId = UUID.fromString(String.valueOf(uuidValue));
+        String playerName = getString(obj, "player_name", "Unknown");
+        PlayerStatsData data = new PlayerStatsData(playerId, playerName);
+        data.setPlayTime(getLong(obj, "play_time", 0L));
+        data.setLastLoginTime(getLong(obj, "last_login_time", 0L));
+        data.setKills((int) getLong(obj, "kills", 0L));
+        data.setDeaths((int) getLong(obj, "deaths", 0L));
+        data.setNameColor(getString(obj, "name_color", "&f"));
+        data.setMessageColor(getString(obj, "message_color", "&7"));
+        data.setMuted(getBoolean(obj, "is_muted", false));
+        data.setPosLocked(getBoolean(obj, "is_pos_locked", false));
+        data.setLockedWorld(getString(obj, "locked_world", ""));
+        data.setLockedX(getDouble(obj, "locked_x", 0.0));
+        data.setLockedY(getDouble(obj, "locked_y", 0.0));
+        data.setLockedZ(getDouble(obj, "locked_z", 0.0));
+        data.setTitle(getString(obj, "title", ""));
+        data.setTitleLocked(getBoolean(obj, "title_locked", false));
+        data.setGameModeLocked(getBoolean(obj, "is_gamemode_locked", false));
+        data.setLockedGameMode(getString(obj, "locked_gamemode", ""));
+        return data;
+    }
+
+    private static long getLong(JSONObject obj, String key, long defaultValue) {
+        Object value = obj.get(key);
+        return value instanceof Number ? ((Number) value).longValue() : defaultValue;
+    }
+
+    private static double getDouble(JSONObject obj, String key, double defaultValue) {
+        Object value = obj.get(key);
+        return value instanceof Number ? ((Number) value).doubleValue() : defaultValue;
+    }
+
+    private static boolean getBoolean(JSONObject obj, String key, boolean defaultValue) {
+        Object value = obj.get(key);
+        if (value instanceof Boolean) {
+            return (Boolean) value;
+        }
+        if (value instanceof Number) {
+            return ((Number) value).intValue() != 0;
+        }
+        return defaultValue;
+    }
+
+    private static String getString(JSONObject obj, String key, String defaultValue) {
+        Object value = obj.get(key);
+        return value != null ? String.valueOf(value) : defaultValue;
+    }
+    
+    private PlayerStatsData toData(PlayerStats stats) {
         PlayerStatsData data = new PlayerStatsData(stats.getPlayerId(), stats.getPlayerName());
         data.setPlayTime(stats.getPlayTime());
         data.setLastLoginTime(stats.getLastLoginTime());
@@ -95,9 +366,33 @@ public class DatabaseManager {
         data.setLockedZ(stats.getLockedZ());
         data.setTitle(stats.getTitle());
         data.setTitleLocked(stats.isTitleLocked());
-        
-        database.savePlayerStats(data);
-        playerStatsCache.put(stats.getPlayerId(), stats);
+        data.setGameModeLocked(stats.isGameModeLocked());
+        data.setLockedGameMode(stats.getLockedGameMode());
+        return data;
+    }
+    
+    private PlayerStats toStats(PlayerStatsData data) {
+        PlayerStats stats = new PlayerStats(
+            data.getPlayerId(),
+            data.getPlayerName(),
+            data.getPlayTime(),
+            data.getLastLoginTime(),
+            data.getKills(),
+            data.getDeaths(),
+            data.getNameColor(),
+            data.getMessageColor(),
+            data.isMuted()
+        );
+        stats.setPosLocked(data.isPosLocked());
+        stats.setLockedWorld(data.getLockedWorld());
+        stats.setLockedX(data.getLockedX());
+        stats.setLockedY(data.getLockedY());
+        stats.setLockedZ(data.getLockedZ());
+        stats.setTitle(data.getTitle());
+        stats.setTitleLocked(data.isTitleLocked());
+        stats.setGameModeLocked(data.isGameModeLocked());
+        stats.setLockedGameMode(data.getLockedGameMode());
+        return stats;
     }
     
     /**
@@ -105,47 +400,26 @@ public class DatabaseManager {
      */
     public synchronized PlayerStats loadPlayerStats(UUID playerId, String playerName) {
         // 先检查缓存
-        if (playerStatsCache.containsKey(playerId)) {
-            return playerStatsCache.get(playerId);
+        PlayerStats cached = playerStatsCache.get(playerId);
+        if (cached != null) {
+            return cached;
         }
         
         PlayerStatsData data = database.loadPlayerStats(playerId, playerName);
-        
         if (data != null) {
-            PlayerStats stats = new PlayerStats(
-                playerId,
-                playerName,
-                data.getPlayTime(),
-                data.getLastLoginTime(),
-                data.getKills(),
-                data.getDeaths(),
-                data.getNameColor(),
-                data.getMessageColor(),
-                data.isMuted()
-            );
-            
-            stats.setPosLocked(data.isPosLocked());
-            stats.setLockedWorld(data.getLockedWorld());
-            stats.setLockedX(data.getLockedX());
-            stats.setLockedY(data.getLockedY());
-            stats.setLockedZ(data.getLockedZ());
-            stats.setTitle(data.getTitle());
-            stats.setTitleLocked(data.isTitleLocked());
-            
+            PlayerStats stats = toStats(data);
             playerStatsCache.put(playerId, stats);
             return stats;
         }
         
-        // 如果数据库中不存在，创建新的统计数据
-        PlayerStats newStats = new PlayerStats(playerId, playerName);
-        playerStatsCache.put(playerId, newStats);
-        return newStats;
+        // 如果数据库中不存在，创建新的统计数据（暂不落库）
+        return new PlayerStats(playerId, playerName);
     }
     
     /**
      * 记录玩家登录
      */
-    public void onPlayerLogin(UUID playerId, String playerName) {
+    public synchronized void onPlayerLogin(UUID playerId, String playerName) {
         playerLoginTimes.put(playerId, System.currentTimeMillis());
         
         // 加载或创建玩家数据
@@ -157,32 +431,31 @@ public class DatabaseManager {
     /**
      * 更新玩家游戏时长（每秒调用）
      */
-    public void updatePlayTime(UUID playerId) {
+    public synchronized void updatePlayTime(UUID playerId) {
         PlayerStats stats = playerStatsCache.get(playerId);
         if (stats != null) {
             stats.addPlayTime(1); // 增加1秒
-            // 这里可以选择是否每秒都写入数据库，为了性能通常建议只在内存累加，定期保存
-            // 如果希望实时性极高，可以取消下面这行的注释，但会增加数据库压力
-            // savePlayerStats(stats);
         }
     }
     
     /**
      * 记录玩家登出
      */
-    public void onPlayerLogout(UUID playerId, String playerName) {
+    public synchronized void onPlayerLogout(UUID playerId, String playerName) {
         playerLoginTimes.remove(playerId);
         
         PlayerStats stats = playerStatsCache.get(playerId);
         if (stats != null) {
             savePlayerStats(stats);
+            // 释放离线玩家缓存，下次需要时从数据库重新加载
+            playerStatsCache.remove(playerId);
         }
     }
     
     /**
      * 记录玩家击杀
      */
-    public void onPlayerKill(UUID killerId, String killerName) {
+    public synchronized void onPlayerKill(UUID killerId, String killerName) {
         PlayerStats stats = playerStatsCache.get(killerId);
         if (stats != null) {
             stats.addKill();
@@ -193,7 +466,7 @@ public class DatabaseManager {
     /**
      * 记录玩家死亡
      */
-    public void onPlayerDeath(UUID playerId, String playerName) {
+    public synchronized void onPlayerDeath(UUID playerId, String playerName) {
         PlayerStats stats = playerStatsCache.get(playerId);
         if (stats != null) {
             stats.addDeath();
@@ -202,14 +475,19 @@ public class DatabaseManager {
     }
     
     /**
-     * 获取玩家统计数据（包含实时在线时长）
+     * 获取玩家统计数据；缓存未命中时从数据库加载，数据库也不存在记录时返回 null
      */
-    public PlayerStats getPlayerStats(UUID playerId) {
-        PlayerStats stats = playerStatsCache.get(playerId);
-        if (stats != null) {
-            // 由于我们已经在 updatePlayTime 中每秒更新内存，直接返回缓存即可
-            return stats;
+    public synchronized PlayerStats getPlayerStats(UUID playerId) {
+        PlayerStats cached = playerStatsCache.get(playerId);
+        if (cached != null) {
+            return cached;
         }
+        PlayerStatsData data = database.loadPlayerStats(playerId, null);
+        if (data == null) {
+            return null;
+        }
+        PlayerStats stats = toStats(data);
+        playerStatsCache.put(playerId, stats);
         return stats;
     }
     
@@ -217,6 +495,8 @@ public class DatabaseManager {
      * 关闭数据库连接
      */
     public synchronized void close() {
+        cancelKeepAlive();
+
         // 保存所有在线玩家的数据；单个玩家保存失败不能阻止关闭连接
         for (PlayerStats stats : new ArrayList<>(playerStatsCache.values())) {
             try {
@@ -224,6 +504,10 @@ public class DatabaseManager {
             } catch (RuntimeException e) {
                 plugin.getLogger().severe("关闭数据库前保存玩家数据失败: " + stats.getPlayerName() + " - " + e.getMessage());
             }
+        }
+
+        if (!pendingSaves.isEmpty()) {
+            saveBackupFile();
         }
 
         if (database != null) {
@@ -287,7 +571,10 @@ public class DatabaseManager {
      */
     private int parseAndSaveStats(File statFile, UUID playerId, String playerName) throws Exception {
         JSONParser parser = new JSONParser();
-        JSONObject root = (JSONObject) parser.parse(new FileReader(statFile));
+        JSONObject root;
+        try (FileReader reader = new FileReader(statFile)) {
+            root = (JSONObject) parser.parse(reader);
+        }
         JSONObject stats = (JSONObject) root.get("stats");
         
         long playTimeTicks = 0;
@@ -295,7 +582,7 @@ public class DatabaseManager {
         int deaths = 0;
         
         if (stats != null) {
-            // 解析游玩时间 (minecraft:play_time)
+            // 解析游玩时间 (minecraft:play_one_minute)
             JSONObject general = (JSONObject) stats.get("minecraft:custom");
             if (general != null) {
                 Number time = (Number) general.get("minecraft:play_one_minute");
@@ -395,14 +682,11 @@ public class DatabaseManager {
     }
     
     /**
-     * 检查玩家是否被禁言
+     * 检查玩家是否被禁言（缓存未命中时回退查询数据库）
      */
     public synchronized boolean isPlayerMuted(UUID playerId) {
-        PlayerStats stats = playerStatsCache.get(playerId);
-        if (stats != null) {
-            return stats.isMuted();
-        }
-        return false;
+        PlayerStats stats = getPlayerStats(playerId);
+        return stats != null && stats.isMuted();
     }
     
     /**
@@ -439,22 +723,16 @@ public class DatabaseManager {
      * 检查玩家称号是否被锁定
      */
     public synchronized boolean isPlayerTitleLocked(UUID playerId) {
-        PlayerStats stats = playerStatsCache.get(playerId);
-        if (stats != null) {
-            return stats.isTitleLocked();
-        }
-        return false;
+        PlayerStats stats = getPlayerStats(playerId);
+        return stats != null && stats.isTitleLocked();
     }
     
     /**
      * 获取玩家称号
      */
     public synchronized String getPlayerTitle(UUID playerId) {
-        PlayerStats stats = playerStatsCache.get(playerId);
-        if (stats != null) {
-            return stats.getTitle();
-        }
-        return "";
+        PlayerStats stats = getPlayerStats(playerId);
+        return stats != null ? stats.getTitle() : "";
     }
 
     /**
@@ -488,5 +766,26 @@ public class DatabaseManager {
      */
     public synchronized java.util.List<Map<String, Object>> getAllStatsPlayers() {
         return database.getAllStatsPlayers();
+    }
+
+    // ==================== player_ips 表操作 ====================
+
+    public synchronized boolean isPlayerRegistered(String playerUuid) {
+        return database.isPlayerRegistered(playerUuid);
+    }
+
+    public synchronized int getRegistrationCountByIp(String ip) {
+        return database.getRegistrationCountByIp(ip);
+    }
+
+    /**
+     * 更新玩家IP记录到数据库
+     * 规则：
+     * 1. 新玩家：记录当前IP为首次登录IP（注册IP）
+     * 2. 已有玩家但 first_ip 为空：将当前IP作为首次登录IP（兼容旧数据）
+     * 3. 已有玩家且 first_ip 已存在：只更新最后登录时间和登录次数
+     */
+    public synchronized void updatePlayerIpRecord(String playerUuid, String playerName, String ip) {
+        database.updatePlayerIpRecord(playerUuid, playerName, ip);
     }
 }

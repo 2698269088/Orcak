@@ -4,8 +4,10 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.event.player.AsyncPlayerChatEvent;
+import io.papermc.paper.event.player.AsyncChatEvent;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import top.mcocet.orcak.Orcak;
+import top.mcocet.orcak.util.CMIHook;
 import top.mcocet.orcak.util.ConfigManager;
 import top.mcocet.orcak.util.DatabaseManager;
 
@@ -62,8 +64,9 @@ public class ChatRateLimitListener implements Listener {
      * 使用HIGH优先级，确保在其他插件之前处理
      */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    public void onPlayerChat(AsyncPlayerChatEvent event) {
+    public void onPlayerChat(AsyncChatEvent event) {
         Player player = event.getPlayer();
+        String message = PlainTextComponentSerializer.plainText().serialize(event.message());
 
         // 禁言与频率限制开关无关，必须优先执行
         if (plugin.isGlobalMuted()) {
@@ -75,7 +78,9 @@ public class ChatRateLimitListener implements Listener {
         }
 
         try {
-            if (databaseManager.isPlayerMuted(player.getUniqueId())) {
+            boolean muted = databaseManager.isPlayerMuted(player.getUniqueId())
+                || Boolean.TRUE.equals(CMIHook.isMuted(player.getUniqueId()));
+            if (muted) {
                 event.setCancelled(true);
                 if (shouldSendWarning()) {
                     sendWarning(player, getMuteWarningMessage());
@@ -113,7 +118,7 @@ public class ChatRateLimitListener implements Listener {
         }
         
         // 检查是否为重复消息
-        if (isAntiDuplicateEnabled() && isDuplicateMessage(playerId, event.getMessage(), currentTime)) {
+        if (isAntiDuplicateEnabled() && isDuplicateMessage(playerId, message, currentTime)) {
             event.setCancelled(true);
             
             if (shouldSendWarning()) {
@@ -124,7 +129,7 @@ public class ChatRateLimitListener implements Listener {
         }
         
         // 更新记录
-        updateRecords(playerId, event.getMessage(), currentTime);
+        updateRecords(playerId, message, currentTime);
     }
     
     /**
